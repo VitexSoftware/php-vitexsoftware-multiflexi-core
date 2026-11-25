@@ -15,7 +15,9 @@ declare(strict_types=1);
 
 namespace MultiFlexi\Security;
 
+use MultiFlexi\ConfigField;
 use MultiFlexi\ConfigFields;
+use MultiFlexi\ConfigFieldWithHelper;
 
 /**
  * The only place converting a job environment to and from its stored form.
@@ -23,6 +25,14 @@ use MultiFlexi\ConfigFields;
 class JobEnvironmentStore
 {
     public const KEY_NAME = 'job_env';
+    public const MASK = '***REDACTED***';
+
+    /**
+     * Shorter secrets are not searched for inside other values: they would
+     * match nearly anything.
+     */
+    private const MIN_SEARCHED_SECRET = 4;
+    private const ALLOWED_CLASSES = [ConfigFields::class, ConfigField::class, ConfigFieldWithHelper::class];
 
     public function __construct(
         private readonly SecretCipher $cipher,
@@ -36,33 +46,33 @@ class JobEnvironmentStore
      */
     public function seal(ConfigFields $environment): string
     {
-        $stored = self::copy($environment);
+        // Rebuilt as a plain container: subclasses may hold whole Credential objects.
+        $stored = new ConfigFields($environment->getName());
 
-        if ($this->encrypt) {
-            foreach ($stored->getFields() as $field) {
-                if ($field->isRedactable()) {
-                    $field->setValue($this->cipher->seal($field->getValue()));
-                }
+        foreach ($environment->getFields() as $field) {
+            $copy = clone $field;
+
+            if ($this->encrypt && $copy->isRedactable()) {
+                $this->sealField($copy);
             }
+
+            $stored->addField($copy);
         }
 
         return serialize($stored);
     }
 
     /**
-     * @throws \RuntimeException when a sealed value cannot be decrypted
+     * @throws \RuntimeException         when a sealed value cannot be decrypted
+     * @throws \UnexpectedValueException when the stored data is not an environment
      */
     public function open(string $stored): ConfigFields
     {
-        $environment = unserialize($stored);
-
-        if (!$environment instanceof ConfigFields) {
-            throw new \UnexpectedValueException('Stored job environment is not a ConfigFields object');
-        }
+        $environment = self::load($stored);
 
         foreach ($environment->getFields() as $field) {
-            if (SecretCipher::isSealed($field->getValue())) {
-                $field->setValue($this->cipher->open($field->getValue()));
+            if ($field->isSealed()) {
+                $this->openField($field);
             }
         }
 
@@ -74,24 +84,77 @@ class JobEnvironmentStore
      *
      * @return array<string, string>
      */
-    public static function redacted(string $stored, string $mask = '***REDACTED***'): array
+    public static function redacted(string $stored): array
     {
-        $environment = unserialize($stored);
+        $fields = self::load($stored)->getFields();
+        $secrets = [];
+
+        foreach ($fields as $field) {
+            $value = (string) $field->getValue();
+
+            if ($field->isRedactable() && !$field->isSealed() && \strlen($value) >= self::MIN_SEARCHED_SECRET) {
+                $secrets[] = $value;
+            }
+        }
+
+        // Longest first, so a secret containing another one is masked whole.
+        usort($secrets, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
         $values = [];
 
-        if ($environment instanceof ConfigFields) {
-            foreach ($environment->getFields() as $code => $field) {
-                $value = (string) $field->getValue();
-                $hide = $value !== '' && ($field->isRedactable() || SecretCipher::isSealed($value));
-                $values[$code] = $hide ? $mask : $value;
+        foreach ($fields as $code => $field) {
+            $value = (string) $field->getValue();
+
+            if ($value !== '' && ($field->isRedactable() || $field->isSealed())) {
+                $value = self::MASK;
             }
+
+            $values[$code] = str_replace($secrets, self::MASK, $value);
         }
 
         return $values;
     }
 
-    private static function copy(ConfigFields $environment): ConfigFields
+    private function sealField(ConfigField $field): void
     {
-        return unserialize(serialize($environment));
+        $value = $field->getValue();
+        $default = $field->getDefaultValue();
+        $code = $field->getCode();
+
+        $field->setValue($value === null || $value === '' ? $value : $this->cipher->seal($value, $code));
+        $field->setDefaultValue($default === null || $default === '' ? $default : $this->cipher->seal($default, $code));
+
+        if ($field instanceof ConfigFieldWithHelper) {
+            $field->data = [];
+        }
+
+        $field->setSealed(true);
+    }
+
+    private function openField(ConfigField $field): void
+    {
+        $value = $field->getValue();
+        $default = $field->getDefaultValue();
+        $code = $field->getCode();
+
+        $field->setValue($value === null || $value === '' ? $value : $this->cipher->open($value, $code));
+        $field->setDefaultValue($default === null || $default === '' ? $default : $this->cipher->open($default, $code));
+        $field->setSealed(false);
+    }
+
+    private static function load(string $stored): ConfigFields
+    {
+        $environment = @unserialize($stored, ['allowed_classes' => self::ALLOWED_CLASSES]);
+
+        if (!$environment instanceof ConfigFields) {
+            throw new \UnexpectedValueException('Stored job environment is not a ConfigFields object');
+        }
+
+        foreach ($environment->getFields() as $field) {
+            if (!$field instanceof ConfigField) {
+                throw new \UnexpectedValueException('Unexpected object in stored job environment');
+            }
+        }
+
+        return $environment;
     }
 }

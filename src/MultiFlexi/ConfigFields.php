@@ -257,6 +257,12 @@ class ConfigFields extends \Ease\Molecule implements \Countable, \Iterator
 
                     foreach ($this->getFields() as $envKey => $envField) {
                         $value = method_exists($envField, 'getValue') ? $envField->getValue() : '';
+
+                        // A value containing a secret is a secret itself.
+                        if ($envField->isRedactable() && str_contains($hydrated, '{'.$envKey.'}')) {
+                            $field->setSecret(true);
+                        }
+
                         $hydrated = str_replace('{'.$envKey.'}', (string) $value, $hydrated);
                     }
 

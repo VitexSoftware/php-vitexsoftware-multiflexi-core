@@ -34,6 +34,7 @@ class ConfigField
     private ?string $defaultValue = null;
     private bool $required = false;
     private bool $isSecret = false; // New property to mark sensitive content
+    private bool $isSealed = false; // Value is stored encrypted (see Security\JobEnvironmentStore)
     private bool $isManual = true;
     private bool $multiLine = false;
     private ?string $logo = null; // Add logo property
@@ -250,6 +251,21 @@ class ConfigField
     public function isSecret(): bool
     {
         return $this->isSecret;
+    }
+
+    /**
+     * Mark the value as encrypted; stored copies only, never used for execution.
+     */
+    public function setSealed(bool $isSealed): self
+    {
+        $this->isSealed = $isSealed;
+
+        return $this;
+    }
+
+    public function isSealed(): bool
+    {
+        return $this->isSealed;
     }
 
     /**

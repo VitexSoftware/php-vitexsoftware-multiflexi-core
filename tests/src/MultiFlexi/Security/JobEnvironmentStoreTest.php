@@ -17,6 +17,7 @@ namespace Test\MultiFlexi\Security;
 
 use MultiFlexi\ConfigField;
 use MultiFlexi\ConfigFields;
+use MultiFlexi\ConfigFieldWithHelper;
 use MultiFlexi\Security\DataEncryption;
 use MultiFlexi\Security\EncryptionState;
 use MultiFlexi\Security\JobEnvironmentStore;
@@ -104,27 +105,99 @@ class JobEnvironmentStoreTest extends TestCase
 
     public function testZeroAndEmptyValues(): void
     {
-        $this->assertSame('0', $this->cipher->open($this->cipher->seal('0')));
-        $this->assertSame('', $this->cipher->seal(''));
-        $this->assertNull($this->cipher->seal(null));
+        $store = new JobEnvironmentStore($this->cipher, true);
+        $this->assertSame('0', $store->open($store->seal(self::environment('0')))->getFieldByCode('PASS')->getValue());
+        $this->assertSame('', $store->open($store->seal(self::environment('')))->getFieldByCode('PASS')->getValue());
     }
 
-    public function testSealIsIdempotentAndPrefixedPlaintextSurvives(): void
+    public function testPlaintextLookingLikeEnvelopeIsStillSealed(): void
     {
-        $once = $this->cipher->seal('abc');
-        $this->assertSame($once, $this->cipher->seal($once));
+        $store = new JobEnvironmentStore($this->cipher, true);
+        $fake = $this->cipher->seal('other', 'PASS');
+        $stored = $store->seal(self::environment($fake));
 
-        $odd = SecretCipher::PREFIX.'not an envelope';
-        $this->assertSame($odd, $this->cipher->open($odd));
-        $this->assertSame($odd, $this->cipher->open($this->cipher->seal($odd)));
+        $this->assertStringNotContainsString($fake, $stored);
+        $this->assertSame($fake, $store->open($stored)->getFieldByCode('PASS')->getValue());
+    }
+
+    public function testEnvelopeInPlainFieldIsNeverDecrypted(): void
+    {
+        $sealed = $this->cipher->seal('stolen', 'LOGIN');
+        $environment = (new ConfigFields('env'))->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', $sealed));
+        $store = new JobEnvironmentStore($this->cipher, true);
+
+        $this->assertSame($sealed, $store->open($store->seal($environment))->getFieldByCode('LOGIN')->getValue());
+    }
+
+    public function testSealedValueIsBoundToFieldAndKey(): void
+    {
+        $this->encryption->generateKey('credentials');
+        $sealed = $this->cipher->seal('x', 'PASS');
+        $foreign = (new SecretCipher($this->encryption, 'credentials'))->seal('x', 'PASS');
+        $short = json_decode($sealed, true);
+        $short['tag'] = base64_encode(substr(base64_decode($short['tag'], true), 0, 4));
+        $rejected = 0;
+
+        foreach ([[$sealed, 'OTHER'], [$foreign, 'PASS'], [json_encode($short), 'PASS'], ['{}', 'PASS'], ['plain', 'PASS']] as [$value, $context]) {
+            try {
+                $this->cipher->open($value, $context);
+            } catch (\RuntimeException) {
+                ++$rejected;
+            }
+        }
+
+        $this->assertSame(5, $rejected);
+        $this->assertSame('x', $this->cipher->open($sealed, 'PASS'));
     }
 
     public function testRotatedKeyStillOpensOldValues(): void
     {
-        $sealed = $this->cipher->seal('old');
+        $sealed = $this->cipher->seal('old', 'PASS');
         $this->encryption->rotateKey(JobEnvironmentStore::KEY_NAME);
 
-        $this->assertSame('old', $this->cipher->open($sealed));
+        $this->assertSame('old', $this->cipher->open($sealed, 'PASS'));
+    }
+
+    public function testDefaultValueAndHelperDataAreNotStoredInPlaintext(): void
+    {
+        $field = new ConfigFieldWithHelper('PASS', 'password', 'PASS', '', '', 's3cret');
+        $field->setDefaultValue('d3fault');
+        $field->setDataValue('value', 'h3lper');
+        $store = new JobEnvironmentStore($this->cipher, true);
+        $stored = $store->seal((new ConfigFields('env'))->addField($field));
+
+        foreach (['s3cret', 'd3fault', 'h3lper'] as $secret) {
+            $this->assertStringNotContainsString($secret, $stored);
+        }
+
+        $this->assertSame('d3fault', $store->open($stored)->getFieldByCode('PASS')->getDefaultValue());
+        $this->assertSame('d3fault', $field->getDefaultValue());
+    }
+
+    public function testMacroExpandedValueBecomesSecret(): void
+    {
+        $environment = self::environment()->addField(new ConfigField('URL', 'string', 'URL', '', '', 'https://{LOGIN}:{PASS}@host'));
+        $environment->addField(new ConfigField('GREETING', 'string', 'GREETING', '', '', 'hi {LOGIN}'));
+        $environment->applyMacros();
+
+        $this->assertSame('https://admin:s3cret@host', $environment->getFieldByCode('URL')->getValue());
+        $this->assertTrue($environment->getFieldByCode('URL')->isRedactable());
+        $this->assertFalse($environment->getFieldByCode('GREETING')->isRedactable());
+        $this->assertStringNotContainsString('s3cret', (new JobEnvironmentStore($this->cipher, true))->seal($environment));
+    }
+
+    public function testRedactedMasksSecretInsideOtherValue(): void
+    {
+        $environment = self::environment()->addField(new ConfigField('CMD', 'string', 'CMD', '', '', '--pass=s3cret'));
+        $values = JobEnvironmentStore::redacted((new JobEnvironmentStore($this->cipher, false))->seal($environment));
+
+        $this->assertSame('--pass=***REDACTED***', $values['CMD']);
+    }
+
+    public function testForeignObjectsAreRejected(): void
+    {
+        $this->expectException(\UnexpectedValueException::class);
+        (new JobEnvironmentStore($this->cipher, true))->open(serialize(new \ArrayObject()));
     }
 
     public function testMissingKeyFailsInsteadOfStoringPlaintext(): void

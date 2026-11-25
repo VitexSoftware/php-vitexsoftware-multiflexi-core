@@ -16,15 +16,15 @@ declare(strict_types=1);
 namespace MultiFlexi\Security;
 
 /**
- * Seals single values into self-describing strings.
+ * Seals single values under one named key, bound to a context (field code).
  *
- * Reading never depends on whether encryption is enabled: a sealed value is
- * recognised by its prefix, anything else is plaintext. Both forms can
- * therefore coexist while data is being converted.
+ * Whether a stored value is sealed must be tracked by the caller, never
+ * guessed from the value itself: a user supplied plaintext may look like
+ * anything, including an envelope.
  */
 class SecretCipher
 {
-    public const PREFIX = 'mfenc:v1:';
+    private const ENVELOPE_KEYS = ['ciphertext', 'iv', 'tag', 'algorithm', 'key_name', 'key_version'];
 
     public function __construct(
         private readonly DataEncryption $encryption,
@@ -32,53 +32,48 @@ class SecretCipher
     ) {
     }
 
-    public static function isSealed(?string $value): bool
+    /**
+     * @param string $context must be passed unchanged to open()
+     */
+    public function seal(string $value, string $context): string
     {
-        return $value !== null && str_starts_with($value, self::PREFIX);
+        // The context is part of the authenticated plaintext; it also keeps
+        // the input non-empty() for values such as "0".
+        return json_encode($this->encryption->encrypt(self::marker($context).$value, $this->keyName), \JSON_THROW_ON_ERROR);
     }
 
     /**
-     * Encrypt a value; empty and already sealed values are returned as they are.
+     * @throws \RuntimeException when the value was not sealed by this key and context
      */
-    public function seal(?string $value): ?string
+    public function open(string $sealed, string $context): string
     {
-        if ($value === null || $value === '' || $this->isOwnEnvelope($value)) {
-            return $value;
+        $envelope = json_decode($sealed, true);
+
+        if (!\is_array($envelope) || array_diff(self::ENVELOPE_KEYS, array_keys($envelope)) !== []) {
+            throw new \RuntimeException('Malformed sealed value');
         }
 
-        // DataEncryption::encrypt() rejects everything empty() considers empty,
-        // including the legitimate value "0" - hence the one character marker.
-        $envelope = $this->encryption->encrypt('='.$value, $this->keyName);
-
-        return self::PREFIX.base64_encode(json_encode($envelope, \JSON_THROW_ON_ERROR));
-    }
-
-    /**
-     * @throws \RuntimeException when a sealed value cannot be decrypted
-     */
-    public function open(?string $value): ?string
-    {
-        if (!$this->isOwnEnvelope($value)) {
-            return $value;
+        if ($envelope['key_name'] !== $this->keyName || $envelope['algorithm'] !== DataEncryption::ALGORITHM_AES_256_GCM) {
+            throw new \RuntimeException('Sealed value belongs to a different key or algorithm');
         }
 
-        return substr($this->encryption->decrypt(self::envelope((string) $value)), 1);
+        // OpenSSL accepts truncated GCM tags, which makes forgery feasible.
+        if (\strlen((string) base64_decode((string) $envelope['tag'], true)) !== 16) {
+            throw new \RuntimeException('Malformed sealed value');
+        }
+
+        $plain = $this->encryption->decrypt($envelope);
+        $marker = self::marker($context);
+
+        if (!str_starts_with($plain, $marker)) {
+            throw new \RuntimeException('Sealed value belongs to a different context');
+        }
+
+        return substr($plain, \strlen($marker));
     }
 
-    /**
-     * A user supplied secret may start with the prefix by coincidence;
-     * only a well formed envelope counts as sealed.
-     */
-    private function isOwnEnvelope(?string $value): bool
+    private static function marker(string $context): string
     {
-        return self::isSealed($value) && self::envelope((string) $value) !== null;
-    }
-
-    private static function envelope(string $value): ?array
-    {
-        $json = base64_decode(substr($value, \strlen(self::PREFIX)), true);
-        $envelope = $json === false ? null : json_decode($json, true);
-
-        return \is_array($envelope) && isset($envelope['key_name'], $envelope['key_version']) ? $envelope : null;
+        return $context."\0";
     }
 }
