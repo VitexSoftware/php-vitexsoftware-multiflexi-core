@@ -215,6 +215,14 @@ class JobEnvironmentStoreTest extends TestCase
         }
     }
 
+    public function testMasterKeyFromOldRowIsDropped(): void
+    {
+        $old = serialize(self::environment()->addField(new ConfigField('ENCRYPTION_MASTER_KEY', 'string', '', '', '', 'm4ster')));
+
+        $this->assertArrayNotHasKey('ENCRYPTION_MASTER_KEY', JobEnvironmentStore::redacted($old));
+        $this->assertNull((new JobEnvironmentStore($this->cipher, true))->open($old)->getFieldByCode('ENCRYPTION_MASTER_KEY'));
+    }
+
     public function testForeignObjectsAreRejected(): void
     {
         $this->expectException(\UnexpectedValueException::class);

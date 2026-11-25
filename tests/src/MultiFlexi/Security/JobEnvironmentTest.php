@@ -96,6 +96,29 @@ class JobEnvironmentTest extends TestCase
         $this->assertStringNotContainsString('BAD;id', $script);
     }
 
+    public function testLauncherCommandRefersToVariables(): void
+    {
+        $job = $this->job();
+        $job->getEnvironment()->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', '$(touch /tmp/x)'));
+        $lines = explode("\n", $job->launcherScript());
+
+        $this->assertSame('tool --user "${LOGIN}" --pass "${PASS}"', end($lines));
+    }
+
+    public function testEnvFileValueCannotAddVariable(): void
+    {
+        $job = $this->job();
+        $job->getEnvironment()
+            ->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', "it's\nLD_PRELOAD=evil"))
+            ->addField(new ConfigField("A\nB", 'string', 'X', '', '', 'x'));
+
+        foreach ([$job->envFile(), $job->executionEnvFile()] as $file) {
+            $this->assertDoesNotMatchRegularExpression('/^(LD_PRELOAD|B)=/m', $file);
+        }
+
+        $this->assertStringContainsString("LOGIN='it'\\''s LD_PRELOAD=evil'", $job->envFile());
+    }
+
     public function testNativeExecutorDoesNotLeakProcessEnvironmentIntoJob(): void
     {
         putenv('MF_TEST_PROCESS_ONLY=leak');

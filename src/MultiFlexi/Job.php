@@ -1118,11 +1118,11 @@ EOD;
     {
         $launcher[] = '#!/bin/bash';
         $launcher[] = '';
-        $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' job #'.$this->getMyKey().' launcher. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.$this->company->getDataValue('name');
+        $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' job #'.$this->getMyKey().' launcher. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.self::singleLine((string) $this->company->getDataValue('name'));
         $launcher[] = '';
 
         foreach ($this->environment->getFields() as $key => $field) {
-            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', (string) $key) !== 1) {
+            if (!self::isVariableName((string) $key)) {
                 continue;
             }
 
@@ -1133,9 +1133,31 @@ EOD;
         }
 
         $launcher[] = '';
-        $launcher[] = $this->getRedactedCmdline();
+        $launcher[] = $this->launcherCommand();
 
         return implode("\n", $launcher);
+    }
+
+    /**
+     * The script exports every value, so its command only refers to the
+     * variables and no value is ever parsed by the shell.
+     */
+    private function launcherCommand(): string
+    {
+        $params = (string) $this->application->getDataValue('cmdparams');
+
+        foreach (array_keys($this->environment->getFields()) as $key) {
+            if (self::isVariableName((string) $key)) {
+                $params = str_replace('{'.$key.'}', '"${'.$key.'}"', $params);
+            }
+        }
+
+        return $this->application->getDataValue('executable').' '.$params;
+    }
+
+    private static function isVariableName(string $name): bool
+    {
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $name) === 1;
     }
 
     private static function singleLine(string $text): string
@@ -1305,7 +1327,7 @@ EOD;
      */
     public function envFile(): string
     {
-        return $this->composeEnvFile(static fn (ConfigField $field, ConfigFields $all): string => Security\JobEnvironmentStore::mask(Security\JobEnvironmentStore::display($field), $all));
+        return $this->composeEnvFile(static fn (ConfigField $field, ConfigFields $all): string => str_replace("'", "'\\''", Security\JobEnvironmentStore::mask(Security\JobEnvironmentStore::display($field), $all)));
     }
 
     /**
@@ -1329,11 +1351,14 @@ EOD;
             }
         }
 
-        $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' Job 🏁 #'.$this->getMyKey().' environment. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.$this->getCompany()->getDataValue('name');
+        $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' Job 🏁 #'.$this->getMyKey().' environment. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.self::singleLine((string) $this->getCompany()->getDataValue('name'));
         $launcher[] = '';
 
         foreach ($fields->getFields() as $key => $field) {
-            $launcher[$key] = $key."='".$render($field, $fields)."'";
+            if (self::isVariableName((string) $key)) {
+                // One line per variable: a value must not be able to add another one.
+                $launcher[$key] = $key."='".self::singleLine($render($field, $fields))."'";
+            }
         }
 
         ksort($launcher);

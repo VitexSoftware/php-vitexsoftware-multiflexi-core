@@ -216,6 +216,22 @@ class JobEnvironmentStore
             }
         }
 
-        return $environment;
+        return self::withoutForbidden($environment);
+    }
+
+    /**
+     * Rows stored by older versions may still contain the master key.
+     */
+    private static function withoutForbidden(ConfigFields $environment): ConfigFields
+    {
+        $clean = new ConfigFields($environment->getName());
+
+        foreach ($environment->getFields() as $code => $field) {
+            if (!\in_array($field->getCode(), self::FORBIDDEN, true) && !\in_array($code, self::FORBIDDEN, true)) {
+                $clean->addField($field);
+            }
+        }
+
+        return $clean;
     }
 }
