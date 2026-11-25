@@ -110,28 +110,33 @@ class JobEnvironmentTest extends TestCase
         $job = $this->job();
         $evil = '$(touch /tmp/mf-x) `id` * "q" \'a\'';
         $job->getEnvironment()->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', $evil));
-        $job->getApplication()->setDataValue('executable', "printf '%s\\n'");
+        $job->getApplication()->setDataValue('executable', 'echo');
         $job->getApplication()->setDataValue('cmdparams', '{LOGIN} a{LOGIN}b {UNKNOWN}');
 
         $process = new \Symfony\Component\Process\Process(['bash', '-c', $job->launcherScript()]);
         $process->mustRun();
 
-        $this->assertSame([$evil, 'a'.$evil.'b', '{UNKNOWN}'], explode("\n", trim($process->getOutput())));
+        $this->assertSame($evil.' a'.$evil.'b {UNKNOWN}', trim($process->getOutput()));
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('quotedTemplates')]
-    public function testLauncherRefusesPlaceholdersCombinedWithQuoting(string $template): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('unsafeCommands')]
+    public function testLauncherRefusesPlaceholdersInNonPlainCommands(string $executable, string $params): void
     {
         $job = $this->job();
-        $job->getApplication()->setDataValue('cmdparams', $template);
+        $job->getApplication()->setDataValue('executable', $executable);
+        $job->getApplication()->setDataValue('cmdparams', $params);
 
         $this->expectException(\DomainException::class);
         $job->launcherScript();
     }
 
-    public static function quotedTemplates(): array
+    public static function unsafeCommands(): array
     {
-        return [["-c 'tool {LOGIN}'"], ['-c "tool {LOGIN}"'], ['\"{LOGIN}'], ['`tool {LOGIN}`'], ['$(tool {LOGIN})']];
+        return [
+            ['tool', "-c 'x {LOGIN}'"], ['tool', '-c "x {LOGIN}"'], ['tool', '\"{LOGIN}'], ['tool', '`x {LOGIN}`'], ['tool', '$(x {LOGIN})'],
+            ['tool', "x\n{LOGIN}"], ['tool', '{LOGIN} | x'], ['tool', '{LOGIN}; x'], ['tool', '<({LOGIN})'],
+            ["bash -c 'x", "{LOGIN}'"], ['/bin/bash -c', '{LOGIN}'], ['ssh', 'host x {LOGIN}'], ['/usr/bin/env', 'sh -c {LOGIN}'], ['python3.12', '-c {LOGIN}'],
+        ];
     }
 
     public function testLauncherKeepsQuotedTemplateWithoutPlaceholders(): void

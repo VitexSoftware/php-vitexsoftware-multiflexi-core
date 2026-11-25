@@ -1140,9 +1140,9 @@ EOD;
 
     /**
      * The script exports every value, so its command only refers to the
-     * variables. Templates with any quoting or escaping are refused when they
-     * use placeholders: quoted text may be code for another interpreter
-     * (bash -c '... {NAME}'), where a value would be parsed again.
+     * variables. A command using placeholders must be a plain list of words
+     * and must not run a program which parses its arguments again
+     * (bash -c ..., ssh host ...).
      *
      * @throws \DomainException
      */
@@ -1157,14 +1157,29 @@ EOD;
                 continue;
             }
 
-            if (strpbrk((string) $this->application->getDataValue('cmdparams'), "'\"\\`$") !== false) {
-                throw new \DomainException(_('Launcher script cannot be generated: command parameters combine placeholders with quoting'));
+            if (!self::isPlainCommand($this->application->getDataValue('executable').' '.$this->application->getDataValue('cmdparams'))) {
+                throw new \DomainException(_('Launcher script cannot be generated: placeholders are supported in plain commands only'));
             }
 
             $params = str_replace('{'.$key.'}', '"${'.$key.'}"', $params);
         }
 
         return $executable.' '.$params;
+    }
+
+    private static function isPlainCommand(string $command): bool
+    {
+        if (preg_match('#^[A-Za-z0-9_ ./:=,@%+{}-]*$#D', $command) !== 1) {
+            return false;
+        }
+
+        foreach (explode(' ', $command) as $word) {
+            if (preg_match('/^(ba|da|z|k|c|tc|fi)?sh$|^(eval|source|exec|command|ssh|su|sudo|doas|runuser|env|xargs|watch|parallel|script|busybox|nohup|timeout|docker|podman|kubectl|awk|sed|find|node|perl|php|python|ruby)[0-9.]*$|^\.$/', basename($word) === '' ? $word : basename($word)) === 1) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function isVariableName(string $name): bool
