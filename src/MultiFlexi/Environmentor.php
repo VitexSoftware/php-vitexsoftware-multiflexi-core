@@ -89,7 +89,7 @@ abstract class Environmentor
     public function exportEnv(array $env): void
     {
         foreach ($env as $envName => $sqlValue) {
-            $this->addStatusMessage(sprintf(_('Setting Environment %s to %s'), $envName, $sqlValue), 'debug');
+            $this->addStatusMessage(sprintf(_('Setting Environment %s'), $envName), 'debug');
             putenv($envName.'='.$sqlValue);
         }
     }

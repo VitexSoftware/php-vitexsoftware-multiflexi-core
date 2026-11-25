@@ -125,7 +125,7 @@ class EncryptionHelpers
     public static function isEncryptionAvailable(): bool
     {
         return isset($GLOBALS['dataEncryption'])
-            && \Ease\Shared::cfg('DATA_ENCRYPTION_ENABLED', true);
+            && EncryptionState::isEnabled();
     }
 
     /**

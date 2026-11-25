@@ -45,8 +45,9 @@ class ConfigFields extends \Ease\Molecule implements \Countable, \Iterator
      * Add Field into stack.
      *
      * When a field with the same code already exists, only the value,
-     * source and logo are updated. Definition-level flags (required,
-     * secret, multiline, expiring, hint, note, description, etc.) from
+     * source and logo are updated (and the secret flag is raised when the new
+     * field carries a secret). Other definition-level flags (required,
+     * multiline, expiring, hint, note, description, etc.) from
      * the original field are preserved.
      */
     public function addField(ConfigField $field): self
@@ -61,6 +62,12 @@ class ConfigFields extends \Ease\Molecule implements \Countable, \Iterator
             $existing = $this->fields[$code];
 
             $existing->setValue($field->getValue());
+
+            // A secret stays secret even when the field taking it over is
+            // declared as plain text.
+            if ($field->isRedactable()) {
+                $existing->setSecret(true);
+            }
 
             if (!empty($field->getSource())) {
                 $existing->setSource($field->getSource());

@@ -141,7 +141,7 @@ class Configuration extends \Ease\SQL\Engine
     public function setEnvironment($companyId, $appId): void
     {
         foreach ($this->getAppConfig($companyId, $appId) as $cfgRaw) {
-            $this->addStatusMessage(sprintf(_('Setting Environment %s to %s'), $cfgRaw['name'], $cfgRaw['value']), 'debug');
+            $this->addStatusMessage(sprintf(_('Setting Environment %s'), $cfgRaw['name']), 'debug');
             putenv($cfgRaw['name'].'='.$cfgRaw['value']);
         }
     }

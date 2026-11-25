@@ -763,16 +763,15 @@ class RunTemplate extends \MultiFlexi\DBEngine
 
         $configurator = new Configuration();
 
-        foreach ($conflicting as $name => $value) {
+        foreach (array_keys($conflicting) as $name) {
             $configurator->deleteFromSQL([
                 'runtemplate_id' => $this->getMyKey(),
                 'name' => $name,
             ]);
             $this->addStatusMessage(sprintf(
-                _('Removed RunTemplate #%1$d config field "%2$s" (value: %3$s) provided by assigned credential #%4$d "%5$s"'),
+                _('Removed RunTemplate #%1$d config field "%2$s" provided by assigned credential #%3$d "%4$s"'),
                 $this->getMyKey(),
                 $name,
-                (string) $value,
                 $credential->getMyKey(),
                 $credential->getRecordName(),
             ), 'warning');

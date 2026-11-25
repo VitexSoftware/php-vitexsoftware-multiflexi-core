@@ -61,15 +61,19 @@ class Credential extends DBEngine
      */
     private function getEncryptor(): ?\MultiFlexi\Security\DataEncryption
     {
-        // \Ease\Shared::cfg() returns the raw .env string ("false"), not a
-        // cast bool — plain truthiness would treat "false" as true (any
-        // non-empty, non-"0" string is truthy in PHP), silently defeating
-        // DATA_ENCRYPTION_ENABLED=false (e.g. multiflexi-common's postinst
-        // "disable encryption" debconf choice for dev deployments).
-        if (!filter_var(\Ease\Shared::cfg('DATA_ENCRYPTION_ENABLED', true), \FILTER_VALIDATE_BOOLEAN)) {
+        if (!\MultiFlexi\Security\EncryptionState::isEnabled()) {
             return null;
         }
 
+        return $this->openEncryptor();
+    }
+
+    /**
+     * DataEncryption regardless of the enabled switch: stored ciphertext must
+     * stay readable after encryption was switched off.
+     */
+    private function openEncryptor(): \MultiFlexi\Security\DataEncryption
+    {
         return new \MultiFlexi\Security\DataEncryption((new Credata())->getPdo());
     }
 
@@ -152,13 +156,7 @@ class Credential extends DBEngine
             return $storedValue;
         }
 
-        $encryptor = $this->getEncryptor();
-
-        if ($encryptor === null) {
-            $this->addStatusMessage(sprintf(_('Cannot decrypt field %s: data encryption is disabled'), $fieldName), 'error');
-
-            return $storedValue;
-        }
+        $encryptor = $this->openEncryptor();
 
         try {
             $envelope = json_decode($storedValue, true, 512, \JSON_THROW_ON_ERROR);
