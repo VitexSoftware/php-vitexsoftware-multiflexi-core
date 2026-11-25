@@ -206,6 +206,15 @@ class JobEnvironmentStoreTest extends TestCase
         $this->assertFalse($environment->getFieldByCode('CMD')->isRedactable());
     }
 
+    public function testMasterKeyIsNeverStored(): void
+    {
+        $environment = self::environment()->addField(new ConfigField('ENCRYPTION_MASTER_KEY', 'string', '', '', '', 'm4ster'));
+
+        foreach ([true, false] as $encrypt) {
+            $this->assertStringNotContainsString('m4ster', (new JobEnvironmentStore($this->cipher, $encrypt))->seal($environment));
+        }
+    }
+
     public function testForeignObjectsAreRejected(): void
     {
         $this->expectException(\UnexpectedValueException::class);

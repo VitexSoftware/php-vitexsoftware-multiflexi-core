@@ -80,9 +80,19 @@ class Native extends \MultiFlexi\CommonExecutor implements \MultiFlexi\executor
 
     public function commandline(): string
     {
-        $this->job->setEnvironment($this->environment);
+        // Only the restored files belong to the job. $this->environment also holds
+        // every variable of this process and must not become job data.
+        $this->job->environment($this->jobFiles);
 
         return $this->executable().' '.$this->cmdparams();
+    }
+
+    /**
+     * Command line safe for storage and logs.
+     */
+    public function redactedCommandline(): string
+    {
+        return $this->job->getRedactedCmdline();
     }
 
     public function launch(string $command): ?int
@@ -112,7 +122,7 @@ class Native extends \MultiFlexi\CommonExecutor implements \MultiFlexi\executor
             $this->addStatusMessage(sprintf(_('Process exceeded maximum execution time limit %d seconds'), $this->timeout), 'error');
         }
 
-        $this->addStatusMessage('pid:'.(isset($this->pid) ? (string) ($this->pid) : 'n/a').' '.$this->job->maskSecrets($command).': '.$this->process->getExitCodeText(), $this->process->getExitCode() === 0 ? 'success' : 'warning');
+        $this->addStatusMessage('pid:'.(isset($this->pid) ? (string) ($this->pid) : 'n/a').' '.$this->redactedCommandline().': '.$this->process->getExitCodeText(), $this->process->getExitCode() === 0 ? 'success' : 'warning');
 
         foreach ($this->jobFiles ?? [] as $file) {
             $filename = $file->getValue();
@@ -135,7 +145,7 @@ class Native extends \MultiFlexi\CommonExecutor implements \MultiFlexi\executor
     public function launchJob(): void
     {
         $this->commandline = $this->commandline();
-        $this->setDataValue('commandline', $this->job->maskSecrets($this->commandline));
+        $this->setDataValue('commandline', $this->redactedCommandline());
         $this->addStatusMessage('Job launch: '.$this->job->getApplication()->getDataValue('name').'@'.$this->job->getCompany()->getDataValue('name').' : '.$this->job->getRuntemplate()->getRecordName().' Runtemplate: #'.$this->job->getRuntemplate()->getMyKey());
         $this->launch($this->commandline);
         $this->addStatusMessage('Job launch finished: '.$this->executable().'@'.$this->job->getApplication()->getRecordName().' '.$this->process->getExitCodeText());

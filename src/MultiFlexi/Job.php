@@ -348,7 +348,7 @@ class Job extends DBEngine
         $this->updateToSQL([
             'id' => $this->getMyKey(),
             'env' => $this->sealEnvironment($this->environment),
-            'command' => $this->maskSecrets($this->executor->commandline()),
+            'command' => $this->executorCommandForStorage(),
             'runtemplate_id' => $this->getRuntemplate()->getMyKey(),
             'begin' => new \Envms\FluentPDO\Literal(\Ease\Shared::cfg('DB_CONNECTION') === 'sqlite' ? "date('now')" : 'NOW()'),
         ]);
@@ -427,7 +427,7 @@ class Job extends DBEngine
 
         $this->setData([
             'pid'      => $this->executor->getPid(),
-            'command'  => $this->maskSecrets($this->executor->commandline()),
+            'command'  => $this->executorCommandForStorage(),
             'exitcode' => $statusCode,
         ]);
 
@@ -1041,7 +1041,18 @@ EOD;
      */
     public function getRedactedCmdline(): string
     {
-        return $this->application->getDataValue('executable').' '.$this->getCmdParams(true);
+        return $this->maskSecrets($this->application->getDataValue('executable').' '.$this->getCmdParams(true));
+    }
+
+    /**
+     * Executors able to redact field by field do so; the command line of the
+     * others is searched for known secrets.
+     */
+    private function executorCommandForStorage(): string
+    {
+        $command = $this->executor->commandline();
+
+        return method_exists($this->executor, 'redactedCommandline') ? $this->executor->redactedCommandline() : $this->maskSecrets($command);
     }
 
     /**
@@ -1111,16 +1122,25 @@ EOD;
         $launcher[] = '';
 
         foreach ($this->environment->getFields() as $key => $field) {
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', (string) $key) !== 1) {
+                continue;
+            }
+
             $launcher[] = '';
-            $launcher[] = '# Source '.$field->getSource();
-            $launcher[] = 'export '.$key."='".Security\JobEnvironmentStore::display($field)."'";
-            $launcher[] = '# '.$field->getDescription();
+            $launcher[] = '# Source '.self::singleLine($this->maskSecrets($field->getSource()));
+            $launcher[] = 'export '.$key.'='.escapeshellarg($this->maskSecrets(Security\JobEnvironmentStore::display($field)));
+            $launcher[] = '# '.self::singleLine($this->maskSecrets($field->getDescription()));
         }
 
         $launcher[] = '';
         $launcher[] = $this->getRedactedCmdline();
 
         return implode("\n", $launcher);
+    }
+
+    private static function singleLine(string $text): string
+    {
+        return str_replace(["\r", "\n"], ' ', $text);
     }
 
     /**
@@ -1285,7 +1305,7 @@ EOD;
      */
     public function envFile(): string
     {
-        return $this->composeEnvFile(Security\JobEnvironmentStore::display(...));
+        return $this->composeEnvFile(static fn (ConfigField $field, ConfigFields $all): string => Security\JobEnvironmentStore::mask(Security\JobEnvironmentStore::display($field), $all));
     }
 
     /**
@@ -1313,7 +1333,7 @@ EOD;
         $launcher[] = '';
 
         foreach ($fields->getFields() as $key => $field) {
-            $launcher[$key] = $key."='".$render($field)."'";
+            $launcher[$key] = $key."='".$render($field, $fields)."'";
         }
 
         ksort($launcher);

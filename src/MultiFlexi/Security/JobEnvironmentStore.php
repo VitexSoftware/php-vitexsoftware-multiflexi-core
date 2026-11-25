@@ -32,6 +32,11 @@ class JobEnvironmentStore
      * match nearly anything.
      */
     private const MIN_SEARCHED_SECRET = 4;
+
+    /**
+     * Never stored: the key must not lie next to what it protects.
+     */
+    private const FORBIDDEN = ['ENCRYPTION_MASTER_KEY', 'MULTIFLEXI_MASTER_KEY'];
     private const ALLOWED_CLASSES = [ConfigFields::class, ConfigField::class, ConfigFieldWithHelper::class];
 
     public function __construct(
@@ -51,6 +56,10 @@ class JobEnvironmentStore
         $secrets = self::secrets($environment);
 
         foreach ($environment->getFields() as $field) {
+            if (\in_array($field->getCode(), self::FORBIDDEN, true)) {
+                continue;
+            }
+
             $copy = clone $field;
 
             // Once sealed, the secret is no longer known to redacted(): a field

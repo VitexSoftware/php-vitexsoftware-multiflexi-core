@@ -72,6 +72,47 @@ class JobEnvironmentTest extends TestCase
         $this->assertStringContainsString("export LOGIN='admin'", $script);
     }
 
+    public function testShortAndEmbeddedSecretsAreRedacted(): void
+    {
+        $job = $this->job();
+        $job->getEnvironment()->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', 'x-s3 cret'));
+        $this->assertStringNotContainsString('cret', $job->getRedactedCmdline());
+        $this->assertStringNotContainsString('cret', $job->envFile());
+
+        $job->getEnvironment()->addField(new ConfigField('PASS', 'password', 'PASS', '', '', 'ab'));
+        $this->assertStringEndsWith('--pass ***REDACTED***', $job->getRedactedCmdline());
+    }
+
+    public function testLauncherScriptCannotBeInjected(): void
+    {
+        $job = $this->job();
+        $job->getEnvironment()
+            ->addField(new ConfigField('EVIL', 'string', 'EVIL', "desc\nrm -rf /", '', "a'; touch /tmp/x; '"))
+            ->addField(new ConfigField('BAD;id', 'string', 'BAD', '', '', 'x'));
+        $script = $job->launcherScript();
+
+        $this->assertStringContainsString('export EVIL='.escapeshellarg("a'; touch /tmp/x; '"), $script);
+        $this->assertStringNotContainsString("\nrm -rf", $script);
+        $this->assertStringNotContainsString('BAD;id', $script);
+    }
+
+    public function testNativeExecutorDoesNotLeakProcessEnvironmentIntoJob(): void
+    {
+        putenv('MF_TEST_PROCESS_ONLY=leak');
+
+        try {
+            $job = $this->job();
+            $executor = new \MultiFlexi\Executor\Native($job);
+
+            $this->assertSame('leak', $executor->environment->getEnvArray()['MF_TEST_PROCESS_ONLY']);
+            $executor->commandline();
+            $this->assertArrayNotHasKey('MF_TEST_PROCESS_ONLY', $job->getEnv());
+            $this->assertStringNotContainsString('cret', $executor->redactedCommandline());
+        } finally {
+            putenv('MF_TEST_PROCESS_ONLY');
+        }
+    }
+
     public function testLegacyPlaintextEnvironmentIsRestored(): void
     {
         $job = new Job();
