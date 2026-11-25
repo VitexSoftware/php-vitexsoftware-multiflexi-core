@@ -1140,47 +1140,31 @@ EOD;
 
     /**
      * The script exports every value, so its command only refers to the
-     * variables and no value is ever parsed by the shell.
+     * variables. Templates with any quoting or escaping are refused when they
+     * use placeholders: quoted text may be code for another interpreter
+     * (bash -c '... {NAME}'), where a value would be parsed again.
+     *
+     * @throws \DomainException
      */
     private function launcherCommand(): string
     {
         // Masked before the substitution: masking must not touch variable names.
-        $template = $this->maskSecrets((string) $this->application->getDataValue('cmdparams'));
-        $names = array_filter(array_map('strval', array_keys($this->environment->getFields())), self::isVariableName(...));
-        $params = '';
-        $quote = '';
+        $params = $this->maskSecrets((string) $this->application->getDataValue('cmdparams'));
+        $executable = $this->maskSecrets((string) $this->application->getDataValue('executable'));
 
-        for ($i = 0, $length = \strlen($template); $i < $length; ++$i) {
-            $char = $template[$i];
-
-            if ($char === '\\' && $quote !== "'") {
-                $params .= $char.($template[++$i] ?? '');
-
+        foreach (array_keys($this->environment->getFields()) as $key) {
+            if (!self::isVariableName((string) $key) || !str_contains($params, '{'.$key.'}')) {
                 continue;
             }
 
-            if (preg_match('/\G\{([A-Za-z_][A-Za-z0-9_]*)\}/', $template, $match, 0, $i) && \in_array($match[1], $names, true)) {
-                $variable = '${'.$match[1].'}';
-                $params .= match ($quote) {
-                    '"' => $variable,
-                    "'" => "'\"".$variable."\"'",
-                    default => '"'.$variable.'"',
-                };
-                $i += \strlen($match[0]) - 1;
-
-                continue;
+            if (strpbrk((string) $this->application->getDataValue('cmdparams'), "'\"\\`$") !== false) {
+                throw new \DomainException(_('Launcher script cannot be generated: command parameters combine placeholders with quoting'));
             }
 
-            if ($char === $quote) {
-                $quote = '';
-            } elseif ($quote === '' && ($char === '"' || $char === "'")) {
-                $quote = $char;
-            }
-
-            $params .= $char;
+            $params = str_replace('{'.$key.'}', '"${'.$key.'}"', $params);
         }
 
-        return $this->maskSecrets((string) $this->application->getDataValue('executable')).' '.$params;
+        return $executable.' '.$params;
     }
 
     private static function isVariableName(string $name): bool

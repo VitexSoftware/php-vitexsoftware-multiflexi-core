@@ -105,29 +105,43 @@ class JobEnvironmentTest extends TestCase
         $this->assertSame('tool --user "${LOGIN}" --pass "${PASS}"', end($lines));
     }
 
-    public function testLauncherCommandRespectsQuoting(): void
+    public function testLauncherPassesValuesVerbatim(): void
     {
         $job = $this->job();
         $evil = '$(touch /tmp/mf-x) `id` * "q" \'a\'';
         $job->getEnvironment()->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', $evil));
         $job->getApplication()->setDataValue('executable', "printf '%s\\n'");
-        $job->getApplication()->setDataValue('cmdparams', '{LOGIN} "a{LOGIN}b" \'c{LOGIN}d\' "e\"{LOGIN}" {UNKNOWN}');
+        $job->getApplication()->setDataValue('cmdparams', '{LOGIN} a{LOGIN}b {UNKNOWN}');
 
         $process = new \Symfony\Component\Process\Process(['bash', '-c', $job->launcherScript()]);
         $process->mustRun();
 
-        $this->assertSame([$evil, 'a'.$evil.'b', 'c'.$evil.'d', 'e"'.$evil, '{UNKNOWN}'], explode("\n", trim($process->getOutput())));
+        $this->assertSame([$evil, 'a'.$evil.'b', '{UNKNOWN}'], explode("\n", trim($process->getOutput())));
     }
 
-    public function testLauncherCommandMasksLiteralSecretsOnly(): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('quotedTemplates')]
+    public function testLauncherRefusesPlaceholdersCombinedWithQuoting(string $template): void
     {
         $job = $this->job();
-        $job->getEnvironment()->addField(new ConfigField('OTHER', 'password', 'OTHER', '', '', 'LOGIN'));
+        $job->getApplication()->setDataValue('cmdparams', $template);
+
+        $this->expectException(\DomainException::class);
+        $job->launcherScript();
+    }
+
+    public static function quotedTemplates(): array
+    {
+        return [["-c 'tool {LOGIN}'"], ['-c "tool {LOGIN}"'], ['\"{LOGIN}'], ['`tool {LOGIN}`'], ['$(tool {LOGIN})']];
+    }
+
+    public function testLauncherKeepsQuotedTemplateWithoutPlaceholders(): void
+    {
+        $job = $this->job();
         $job->getApplication()->setDataValue('executable', 'tool --key=s3\ cret');
-        $job->getApplication()->setDataValue('cmdparams', '--x "s3 cret" {PASS}');
+        $job->getApplication()->setDataValue('cmdparams', '--x "s3 cret" \'y\'');
         $lines = explode("\n", $job->launcherScript());
 
-        $this->assertSame('tool --key=***REDACTED*** --x "***REDACTED***" "${PASS}"', end($lines));
+        $this->assertSame('tool --key=***REDACTED*** --x "***REDACTED***" \'y\'', end($lines));
     }
 
     public function testEnvFileValueCannotAddVariable(): void
