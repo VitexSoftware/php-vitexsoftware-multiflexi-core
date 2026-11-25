@@ -48,9 +48,16 @@ class JobEnvironmentStore
     {
         // Rebuilt as a plain container: subclasses may hold whole Credential objects.
         $stored = new ConfigFields($environment->getName());
+        $secrets = self::secrets($environment);
 
         foreach ($environment->getFields() as $field) {
             $copy = clone $field;
+
+            // Once sealed, the secret is no longer known to redacted(): a field
+            // embedding it has to be recognised now.
+            if (self::containsAny($copy, $secrets)) {
+                $copy->setSecret(true);
+            }
 
             if ($this->encrypt && $copy->isRedactable()) {
                 $this->sealField($copy);
@@ -86,32 +93,77 @@ class JobEnvironmentStore
      */
     public static function redacted(string $stored): array
     {
-        $fields = self::load($stored)->getFields();
-        $secrets = [];
-
-        foreach ($fields as $field) {
-            $value = (string) $field->getValue();
-
-            if ($field->isRedactable() && !$field->isSealed() && \strlen($value) >= self::MIN_SEARCHED_SECRET) {
-                $secrets[] = $value;
-            }
-        }
-
-        // Longest first, so a secret containing another one is masked whole.
-        usort($secrets, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
+        $environment = self::load($stored);
         $values = [];
 
-        foreach ($fields as $code => $field) {
-            $value = (string) $field->getValue();
-
-            if ($value !== '' && ($field->isRedactable() || $field->isSealed())) {
-                $value = self::MASK;
-            }
-
-            $values[$code] = str_replace($secrets, self::MASK, $value);
+        foreach ($environment->getFields() as $code => $field) {
+            $values[$code] = self::mask(self::display($field), $environment);
         }
 
         return $values;
+    }
+
+    /**
+     * Value of a single field safe for display.
+     */
+    public static function display(ConfigField $field): string
+    {
+        $value = (string) $field->getValue();
+
+        return $value !== '' && ($field->isRedactable() || $field->isSealed()) ? self::MASK : $value;
+    }
+
+    /**
+     * Mask plaintext secrets of the environment occurring inside a text.
+     */
+    public static function mask(string $text, ConfigFields $environment): string
+    {
+        $secrets = self::secrets($environment);
+
+        return str_replace($secrets, self::MASK, $text);
+    }
+
+    /**
+     * Plaintext secrets worth searching for, longest first so that a secret
+     * containing another one is masked whole.
+     *
+     * @return array<string>
+     */
+    private static function secrets(ConfigFields $environment): array
+    {
+        $secrets = [];
+
+        foreach ($environment->getFields() as $field) {
+            if (!$field->isRedactable() || $field->isSealed()) {
+                continue;
+            }
+
+            foreach ([(string) $field->getValue(), (string) $field->getDefaultValue()] as $value) {
+                if (\strlen($value) >= self::MIN_SEARCHED_SECRET) {
+                    $secrets[] = $value;
+                    // Job::getCmdParams() escapes spaces this way
+                    $secrets[] = str_replace(' ', '\\ ', $value);
+                }
+            }
+        }
+
+        usort($secrets, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
+
+        return $secrets;
+    }
+
+    /**
+     * @param array<string> $secrets
+     */
+    private static function containsAny(ConfigField $field, array $secrets): bool
+    {
+        foreach ($secrets as $secret) {
+            if (str_contains((string) $field->getValue(), $secret) || str_contains((string) $field->getDefaultValue(), $secret)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function sealField(ConfigField $field): void

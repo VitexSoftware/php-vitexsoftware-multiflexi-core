@@ -93,6 +93,11 @@ class Job extends DBEngine
     private ConfigFields $environment;
 
     /**
+     * Why the stored environment could not be decrypted (null = it is usable).
+     */
+    private ?\Throwable $environmentError = null;
+
+    /**
      * Executed command line.
      */
     // private string $commandline;
@@ -161,7 +166,7 @@ class Job extends DBEngine
             'runtemplate_id' => $runtemplate->getMyKey(),
             'company_id' => $companyId,
             'app_id' => $this->getRunTemplate()->getDataValue('app_id'),
-            'env' => \serialize($environment),
+            'env' => $this->sealEnvironment($environment),
             'exitcode' => null,
             'schedule' => $scheduled->format('Y-m-d H:i:s'),
             'schedule_type' => $scheduleType,
@@ -178,7 +183,7 @@ class Job extends DBEngine
 
         $environment->addField((new ConfigField('MULTIFLEXI_JOB_ID', 'integer', _('Job ID'), _('Number of job'), '', (string) $jobId))->setSource(\Ease\Euri::fromObject($this)));
 
-        $this->updateToSQL(['env' => serialize($environment), 'command' => $this->getCmdline()], ['id' => $jobId]);
+        $this->updateToSQL(['env' => $this->sealEnvironment($environment), 'command' => $this->getRedactedCmdline()], ['id' => $jobId]);
 
         $this->reporter->setDataValue('phase', 'created');
         $this->reporter->setDataValue('job_id', $jobId);
@@ -200,15 +205,61 @@ class Job extends DBEngine
 
     public function restoreEnvironment(string $env): void
     {
-        if (\Ease\Functions::isSerialized($env)) {
-            $envUnserialized = unserialize($env) ?: new ConfigFields('');
-
-            if (\is_object($envUnserialized)) {
-                $this->environment->addFields($envUnserialized);
-            } else {
-                $this->addStatusMessage(_('Envirnoment unserialization Error'), 'error');
-            }
+        try {
+            $this->environment->addFields($this->openStore()->open($env));
+            $this->environmentError = null;
+        } catch (\UnexpectedValueException $e) {
+            $this->addStatusMessage(_('Envirnoment unserialization Error'), 'error');
+        } catch (\Throwable $e) {
+            // Keep the record readable for listings; environmentCheck() refuses to run it.
+            $this->environmentError = $e;
+            $this->addStatusMessage(sprintf(_('Environment of job #%d cannot be decrypted'), (int) $this->getMyKey()), 'error');
         }
+    }
+
+    /**
+     * Environment in its stored form.
+     *
+     * @throws \RuntimeException when encryption is enabled but not usable
+     */
+    private function sealEnvironment(ConfigFields $environment): string
+    {
+        if ($this->environmentError !== null) {
+            throw new \RuntimeException(_('Environment which could not be decrypted must not be overwritten'), 0, $this->environmentError);
+        }
+
+        $enabled = Security\EncryptionState::isEnabled();
+        $encryption = self::newEncryption();
+
+        if ($enabled) {
+            $encryption->ensureKey(Security\JobEnvironmentStore::KEY_NAME);
+        }
+
+        return (new Security\JobEnvironmentStore(new Security\SecretCipher($encryption, Security\JobEnvironmentStore::KEY_NAME), $enabled))->seal($environment);
+    }
+
+    /**
+     * Reading does not depend on the encryption switch.
+     */
+    private function openStore(): Security\JobEnvironmentStore
+    {
+        return new Security\JobEnvironmentStore(new Security\SecretCipher(self::newEncryption(), Security\JobEnvironmentStore::KEY_NAME), false);
+    }
+
+    /**
+     * A throwaway engine provides the connection, see Credential::getEncryptor().
+     */
+    private static function newEncryption(): Security\DataEncryption
+    {
+        return new Security\DataEncryption((new Credata())->getPdo());
+    }
+
+    /**
+     * Replace secret values of the current environment found in a text.
+     */
+    public function maskSecrets(string $text): string
+    {
+        return Security\JobEnvironmentStore::mask($text, $this->environment);
     }
 
     public function updateEnvironment(ConfigFields $environment): void
@@ -223,7 +274,7 @@ class Job extends DBEngine
 
     public function storeEnvironment(ConfigFields $environment): int
     {
-        return $this->saveToSQL(['env' => serialize($environment)], ['id' => $this->getMyKey()]);
+        return $this->saveToSQL(['env' => $this->sealEnvironment($environment)], ['id' => $this->getMyKey()]);
     }
 
     /**
@@ -296,8 +347,8 @@ class Job extends DBEngine
 
         $this->updateToSQL([
             'id' => $this->getMyKey(),
-            'env' => serialize($this->environment),
-            'command' => $this->executor->commandline(),
+            'env' => $this->sealEnvironment($this->environment),
+            'command' => $this->maskSecrets($this->executor->commandline()),
             'runtemplate_id' => $this->getRuntemplate()->getMyKey(),
             'begin' => new \Envms\FluentPDO\Literal(\Ease\Shared::cfg('DB_CONNECTION') === 'sqlite' ? "date('now')" : 'NOW()'),
         ]);
@@ -376,7 +427,7 @@ class Job extends DBEngine
 
         $this->setData([
             'pid'      => $this->executor->getPid(),
-            'command'  => $this->executor->commandline(),
+            'command'  => $this->maskSecrets($this->executor->commandline()),
             'exitcode' => $statusCode,
         ]);
 
@@ -586,6 +637,12 @@ EOD;
         $createdJobId = null;
         $restoreNextSchedule = !self::isAdhocScheduleType($scheduleType);
         $previousNextSchedule = $restoreNextSchedule ? $runTemplate->getDataValue('next_schedule') : null;
+        // Before the transaction: creating the key needs a write of its own
+        // (and SQLite allows a single writer only).
+        if (Security\EncryptionState::isEnabled()) {
+            self::newEncryption()->ensureKey(Security\JobEnvironmentStore::KEY_NAME);
+        }
+
         $pdo = $this->getPdo();
         $transactionStarted = false;
 
@@ -980,16 +1037,24 @@ EOD;
     }
 
     /**
+     * Command line with secrets masked, for storage and display.
+     */
+    public function getRedactedCmdline(): string
+    {
+        return $this->application->getDataValue('executable').' '.$this->getCmdParams(true);
+    }
+
+    /**
      * Obtain Job Command Line Parameters.
      *
      * @return string command line parameters
      */
-    public function getCmdParams()
+    public function getCmdParams(bool $redact = false)
     {
         $cmdparams = $this->application->getDataValue('cmdparams');
 
         foreach ($this->environment as $envKey => $field) {
-            $value = $field->getValue();
+            $value = $redact ? Security\JobEnvironmentStore::display($field) : $field->getValue();
 
             // Only replace if value is not empty and doesn't contain unresolved macros
             if ($value && !preg_match('/\{[A-Z_]+\}/', (string) $value)) {
@@ -1044,21 +1109,16 @@ EOD;
         $launcher[] = '';
         $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' job #'.$this->getMyKey().' launcher. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.$this->company->getDataValue('name');
         $launcher[] = '';
-        $environment = $this->getDataValue('env') ? unserialize($this->getDataValue('env')) : [];
-        asort($environment);
 
-        foreach ($environment as $key => $envInfo) {
+        foreach ($this->environment->getFields() as $key => $field) {
             $launcher[] = '';
-            $launcher[] = '# Source '.$envInfo['source'];
-            $launcher[] = 'export '.$key."='".$envInfo['value']."'";
-
-            if (\array_key_exists('description', $envInfo)) {
-                $launcher[] = '# '.$envInfo['description'];
-            }
+            $launcher[] = '# Source '.$field->getSource();
+            $launcher[] = 'export '.$key."='".Security\JobEnvironmentStore::display($field)."'";
+            $launcher[] = '# '.$field->getDescription();
         }
 
         $launcher[] = '';
-        $launcher[] = $this->application->getDataValue('executable').' '.$this->getCmdParams();
+        $launcher[] = $this->getRedactedCmdline();
 
         return implode("\n", $launcher);
     }
@@ -1221,34 +1281,39 @@ EOD;
     }
 
     /**
-     * export .env file content.
+     * .env file content with secrets masked, for display and download.
      */
     public function envFile(): string
     {
-        $creds = $this->runTemplate->credentialsEnvironment();
+        return $this->composeEnvFile(Security\JobEnvironmentStore::display(...));
+    }
+
+    /**
+     * .env file content with real values. For executors only: the result must
+     * never reach the UI, API output or logs.
+     */
+    public function executionEnvFile(): string
+    {
+        $this->environmentCheck();
+
+        return $this->composeEnvFile(static fn (ConfigField $field): string => (string) $field->getValue());
+    }
+
+    private function composeEnvFile(callable $render): string
+    {
+        $fields = new ConfigFields('env');
+
+        foreach ([$this->runTemplate->credentialsEnvironment(), $this->environment] as $source) {
+            foreach ($source->getFields() as $field) {
+                $fields->addField(clone $field);
+            }
+        }
 
         $launcher[] = '# '.\Ease\Shared::appName().' v'.\Ease\Shared::AppVersion().' Job 🏁 #'.$this->getMyKey().' environment. Generated '.(new \DateTime())->format('Y-m-d H:i:s').' for company: '.$this->getCompany()->getDataValue('name');
         $launcher[] = '';
 
-        if ($this->getDataValue('env')) {
-            foreach (unserialize($this->getDataValue('env')) as $configFieldName => $configFieldInfo) {
-                $field = $creds->getFieldByCode($configFieldName);
-
-                if (null === $field) {
-                    $creds->addField(new ConfigField($configFieldName, 'string', $configFieldName, '', '', \is_array($configFieldInfo) ? (string) $configFieldInfo['value'] : $configFieldInfo->getValue()));
-                } else {
-                    if (\is_object($configFieldInfo)) {
-                        $creds->addField($configFieldInfo);
-                    } else {
-                        $field->setValue($configFieldInfo['value']);
-                        $field->setSource($configFieldInfo['source']);
-                    }
-                }
-            }
-        }
-
-        foreach ($creds->getEnvArray() as $key => $value) {
-            $launcher[$key] = $key."='".$value."'";
+        foreach ($fields->getFields() as $key => $field) {
+            $launcher[$key] = $key."='".$render($field)."'";
         }
 
         ksort($launcher);
@@ -1530,6 +1595,10 @@ EOD;
 
     public function environmentCheck(): void
     {
+        if ($this->environmentError !== null) {
+            throw new \RuntimeException(_('Job Environment cannot be decrypted'), 0, $this->environmentError);
+        }
+
         if ($this->environment->count() === 0) {
             throw new \RuntimeException(_('Empty Job Environment'));
         }

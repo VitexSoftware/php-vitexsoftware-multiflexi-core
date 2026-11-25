@@ -142,7 +142,7 @@ class DataEncryption
         $nextVersion = (int) $nextVersionStmt->fetchColumn();
 
         $now = date('Y-m-d H:i:s');
-        $this->pdo->beginTransaction();
+        $ownTransaction = !$this->pdo->inTransaction() && $this->pdo->beginTransaction();
 
         try {
             $deactivateStmt = $this->pdo->prepare(
@@ -155,9 +155,13 @@ class DataEncryption
             );
             $success = $insertStmt->execute([$keyName, $nextVersion, $encryptedKey, $algorithm, $now]);
 
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            if ($ownTransaction) {
+                $this->pdo->rollBack();
+            }
 
             throw $e;
         }
@@ -294,6 +298,31 @@ EOD;
     }
 
     /**
+     * Create the named key unless an active one exists.
+     *
+     * @throws EncryptionUnavailableException when the existing key is unusable
+     */
+    public function ensureKey(string $keyName): void
+    {
+        [$existing] = $this->getActiveEncryptionKey($keyName);
+
+        if ($existing) {
+            return;
+        }
+
+        try {
+            $this->generateKey($keyName);
+        } catch (\PDOException $e) {
+            // Another process may have created it meanwhile (unique name + version).
+            [$existing] = $this->getActiveEncryptionKey($keyName);
+
+            if (!$existing) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
      * Initialize default encryption keys.
      */
     public function initializeDefaultKeys(): void
@@ -302,6 +331,7 @@ EOD;
             'default' => self::ALGORITHM_AES_256_GCM,
             'credentials' => self::ALGORITHM_AES_256_GCM,
             'personal_data' => self::ALGORITHM_AES_256_GCM,
+            JobEnvironmentStore::KEY_NAME => self::ALGORITHM_AES_256_GCM,
         ];
 
         foreach ($defaultKeys as $keyName => $algorithm) {

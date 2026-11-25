@@ -191,7 +191,19 @@ class JobEnvironmentStoreTest extends TestCase
         $environment = self::environment()->addField(new ConfigField('CMD', 'string', 'CMD', '', '', '--pass=s3cret'));
         $values = JobEnvironmentStore::redacted((new JobEnvironmentStore($this->cipher, false))->seal($environment));
 
-        $this->assertSame('--pass=***REDACTED***', $values['CMD']);
+        $this->assertSame(JobEnvironmentStore::MASK, $values['CMD']);
+    }
+
+    public function testSecretEmbeddedInPlainFieldIsSealed(): void
+    {
+        $environment = self::environment()->addField(new ConfigField('CMD', 'string', 'CMD', '', '', '--pass=s3cret'));
+        $store = new JobEnvironmentStore($this->cipher, true);
+        $stored = $store->seal($environment);
+
+        $this->assertStringNotContainsString('s3cret', $stored);
+        $this->assertSame(JobEnvironmentStore::MASK, JobEnvironmentStore::redacted($stored)['CMD']);
+        $this->assertSame('--pass=s3cret', $store->open($stored)->getFieldByCode('CMD')->getValue());
+        $this->assertFalse($environment->getFieldByCode('CMD')->isRedactable());
     }
 
     public function testForeignObjectsAreRejected(): void
