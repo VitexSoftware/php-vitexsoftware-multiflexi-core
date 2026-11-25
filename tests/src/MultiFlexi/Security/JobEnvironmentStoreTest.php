@@ -24,7 +24,8 @@ use MultiFlexi\Security\SecretCipher;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Database-free: keys live in an in-memory SQLite.
+ * Keys live in a temporary table (in-memory SQLite, or the test MySQL when
+ * the SQLite driver is missing); no persistent table is touched.
  */
 class JobEnvironmentStoreTest extends TestCase
 {
@@ -34,10 +35,10 @@ class JobEnvironmentStoreTest extends TestCase
     protected function setUp(): void
     {
         putenv('ENCRYPTION_MASTER_KEY='.str_repeat('k', 32));
-        $pdo = new \PDO('sqlite::memory:');
+        $pdo = self::keyDatabase();
         $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-        $pdo->exec('CREATE TABLE encryption_keys (id INTEGER PRIMARY KEY, key_name TEXT, version INTEGER, key_data TEXT, algorithm TEXT, created_at TEXT, rotated_at TEXT, is_active BOOLEAN)');
-        $this->encryption = new DataEncryption($pdo);
+        $pdo->exec('CREATE TEMPORARY TABLE test_encryption_keys (id INTEGER PRIMARY KEY '.self::autoIncrement($pdo).', key_name VARCHAR(50), version INTEGER, key_data TEXT, algorithm VARCHAR(50), created_at VARCHAR(30), rotated_at VARCHAR(30), is_active BOOLEAN)');
+        $this->encryption = new DataEncryption($pdo, 'test_encryption_keys');
         $this->encryption->generateKey(JobEnvironmentStore::KEY_NAME);
         $this->cipher = new SecretCipher($this->encryption, JobEnvironmentStore::KEY_NAME);
     }
@@ -45,6 +46,24 @@ class JobEnvironmentStoreTest extends TestCase
     protected function tearDown(): void
     {
         putenv('ENCRYPTION_MASTER_KEY');
+    }
+
+    private static function keyDatabase(): \PDO
+    {
+        if (\in_array('sqlite', \PDO::getAvailableDrivers(), true)) {
+            return new \PDO('sqlite::memory:');
+        }
+
+        return new \PDO(
+            'mysql:host='.\Ease\Shared::cfg('DB_HOST').';dbname='.\Ease\Shared::cfg('DB_DATABASE'),
+            (string) \Ease\Shared::cfg('DB_USERNAME'),
+            (string) \Ease\Shared::cfg('DB_PASSWORD'),
+        );
+    }
+
+    private static function autoIncrement(\PDO $pdo): string
+    {
+        return $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'mysql' ? 'AUTO_INCREMENT' : '';
     }
 
     private static function environment(string $password = 's3cret'): ConfigFields
