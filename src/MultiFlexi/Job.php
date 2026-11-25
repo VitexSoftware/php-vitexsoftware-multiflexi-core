@@ -1144,15 +1144,43 @@ EOD;
      */
     private function launcherCommand(): string
     {
-        $params = (string) $this->application->getDataValue('cmdparams');
+        // Masked before the substitution: masking must not touch variable names.
+        $template = $this->maskSecrets((string) $this->application->getDataValue('cmdparams'));
+        $names = array_filter(array_map('strval', array_keys($this->environment->getFields())), self::isVariableName(...));
+        $params = '';
+        $quote = '';
 
-        foreach (array_keys($this->environment->getFields()) as $key) {
-            if (self::isVariableName((string) $key)) {
-                $params = str_replace('{'.$key.'}', '"${'.$key.'}"', $params);
+        for ($i = 0, $length = \strlen($template); $i < $length; ++$i) {
+            $char = $template[$i];
+
+            if ($char === '\\' && $quote !== "'") {
+                $params .= $char.($template[++$i] ?? '');
+
+                continue;
             }
+
+            if (preg_match('/\G\{([A-Za-z_][A-Za-z0-9_]*)\}/', $template, $match, 0, $i) && \in_array($match[1], $names, true)) {
+                $variable = '${'.$match[1].'}';
+                $params .= match ($quote) {
+                    '"' => $variable,
+                    "'" => "'\"".$variable."\"'",
+                    default => '"'.$variable.'"',
+                };
+                $i += \strlen($match[0]) - 1;
+
+                continue;
+            }
+
+            if ($char === $quote) {
+                $quote = '';
+            } elseif ($quote === '' && ($char === '"' || $char === "'")) {
+                $quote = $char;
+            }
+
+            $params .= $char;
         }
 
-        return $this->application->getDataValue('executable').' '.$params;
+        return $this->maskSecrets((string) $this->application->getDataValue('executable')).' '.$params;
     }
 
     private static function isVariableName(string $name): bool

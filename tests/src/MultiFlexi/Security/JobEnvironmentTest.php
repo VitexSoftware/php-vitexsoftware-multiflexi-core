@@ -105,6 +105,31 @@ class JobEnvironmentTest extends TestCase
         $this->assertSame('tool --user "${LOGIN}" --pass "${PASS}"', end($lines));
     }
 
+    public function testLauncherCommandRespectsQuoting(): void
+    {
+        $job = $this->job();
+        $evil = '$(touch /tmp/mf-x) `id` * "q" \'a\'';
+        $job->getEnvironment()->addField(new ConfigField('LOGIN', 'string', 'LOGIN', '', '', $evil));
+        $job->getApplication()->setDataValue('executable', "printf '%s\\n'");
+        $job->getApplication()->setDataValue('cmdparams', '{LOGIN} "a{LOGIN}b" \'c{LOGIN}d\' "e\"{LOGIN}" {UNKNOWN}');
+
+        $process = new \Symfony\Component\Process\Process(['bash', '-c', $job->launcherScript()]);
+        $process->mustRun();
+
+        $this->assertSame([$evil, 'a'.$evil.'b', 'c'.$evil.'d', 'e"'.$evil, '{UNKNOWN}'], explode("\n", trim($process->getOutput())));
+    }
+
+    public function testLauncherCommandMasksLiteralSecretsOnly(): void
+    {
+        $job = $this->job();
+        $job->getEnvironment()->addField(new ConfigField('OTHER', 'password', 'OTHER', '', '', 'LOGIN'));
+        $job->getApplication()->setDataValue('executable', 'tool --key=s3\ cret');
+        $job->getApplication()->setDataValue('cmdparams', '--x "s3 cret" {PASS}');
+        $lines = explode("\n", $job->launcherScript());
+
+        $this->assertSame('tool --key=***REDACTED*** --x "***REDACTED***" "${PASS}"', end($lines));
+    }
+
     public function testEnvFileValueCannotAddVariable(): void
     {
         $job = $this->job();
