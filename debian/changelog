@@ -1,6 +1,6 @@
 php-vitexsoftware-multiflexi-core (2.13.0) unstable; urgency=medium
 
-  * CredentialAvailability: shared credential_check cache of
+  * CredentialAvailabilityCache: shared credential_check cache of
     availability results by TTL, plus passive success from finished
     jobs; executor and web call it instead of probing on every
     job/render (spoje#20887). Needs multiflexi-database >= 2.5.10.

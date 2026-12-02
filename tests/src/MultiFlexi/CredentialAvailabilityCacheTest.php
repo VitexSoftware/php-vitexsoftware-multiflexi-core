@@ -17,7 +17,7 @@ namespace Test\MultiFlexi;
 
 use MultiFlexi\checkableCredentialInterface;
 use MultiFlexi\Credential;
-use MultiFlexi\CredentialAvailability;
+use MultiFlexi\CredentialAvailabilityCache;
 use MultiFlexi\CredentialCheckResult;
 use MultiFlexi\CredentialState;
 use MultiFlexi\CredentialType;
@@ -34,7 +34,7 @@ interface CheckableCredentialPrototype extends credentialTypeInterface, checkabl
 /**
  * In-memory credential_check table.
  */
-class InMemoryCredentialAvailability extends CredentialAvailability
+class InMemoryCredentialAvailability extends CredentialAvailabilityCache
 {
     /**
      * @var array<int, array<string, mixed>>
@@ -72,7 +72,7 @@ class InMemoryCredentialAvailability extends CredentialAvailability
 /**
  * Probes must be rate limited by the shared cache (Redmine spoje#20887).
  */
-class CredentialAvailabilityTest extends TestCase
+class CredentialAvailabilityCacheTest extends TestCase
 {
     private int $probes = 0;
 
@@ -133,7 +133,7 @@ class CredentialAvailabilityTest extends TestCase
 
     public function testFromRowRoundTrip(): void
     {
-        $result = CredentialAvailability::fromRow([
+        $result = CredentialAvailabilityCache::fromRow([
             'state' => 'misconfigured',
             'message' => 'bad dsn',
             'details' => '{"host":"x","port":25}',

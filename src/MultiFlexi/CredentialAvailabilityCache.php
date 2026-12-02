@@ -37,9 +37,12 @@ namespace MultiFlexi;
  * When the table does not exist yet (database not migrated) every call falls
  * back to the live check, exactly as before.
  *
+ * Not named CredentialAvailability: multiflexi-zabbix ships its own
+ * MultiFlexi\CredentialAvailability helper class.
+ *
  * @no-named-arguments
  */
-class CredentialAvailability extends Engine
+class CredentialAvailabilityCache extends Engine
 {
     public const SOURCE_PROBE = 'probe';
     public const SOURCE_JOB = 'job';
