@@ -366,7 +366,7 @@ class Application extends DBEngine
         }
 
         $export['version'] = $rawData['version'] ?? '';
-        $export['schemaVersion'] = '3.4.0';
+        $export['schemaVersion'] = '3.5.0';
 
         // Requirements: stored as comma-separated in DB
         if (!empty($rawData['requirements'])) {
@@ -1531,6 +1531,10 @@ class Application extends DBEngine
      */
     protected function convertDefval($defval, string $type): string
     {
+        if (\is_array($defval)) {
+            return implode(',', array_map('strval', $defval));
+        }
+
         switch ($type) {
             case 'bool':
             case 'boolean':

@@ -1,10 +1,37 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "$id": "https://multiflexi.eu/schema/application.json",
-  "schemaVersion": "3.4.0",
+  "schemaVersion": "3.5.0",
   "title": "MultiFlexi App Definition",
   "type": "object",
   "$defs": {
+    "configOptions": {
+      "description": "Allowed values for types set/multiset: list of values, value=>label map, or list of {value,label,description} objects. Labels may be localized.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "required": ["value"],
+                "properties": {
+                  "value": { "type": "string" },
+                  "label": { "$ref": "#/$defs/localizedString" },
+                  "description": { "$ref": "#/$defs/localizedString" }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/localizedString" }
+        }
+      ]
+    },
     "localizedString": {
       "oneOf": [
         {
@@ -209,6 +236,7 @@
                 "bool",
                 "password",
                 "set",
+                "multiset",
                 "text"
               ],
               "description": "The data type of the environment variable."
@@ -229,8 +257,15 @@
               "type": "boolean"
             },
             "options": {
-              "type": ["object", "array"]
+              "$ref": "#/$defs/configOptions"
             }
+          },
+          "if": {
+            "properties": { "type": { "const": "multiset" } },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["options"]
           },
           "additionalProperties": true
         }

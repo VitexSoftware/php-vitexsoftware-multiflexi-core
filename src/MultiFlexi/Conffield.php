@@ -149,10 +149,17 @@ class Conffield extends Engine
      */
     public static function fixType(string $typeOld): string
     {
-        return str_replace(
-            ['directory', 'checkbox', 'boolean', 'switch', 'text', 'number', 'select'],
-            ['file-path', 'bool', 'bool', 'bool', 'string', 'integer', 'set'],
-            $typeOld,
-        );
+        // Whole-name mapping only: substring replacement would corrupt new types such as "multiset".
+        $map = [
+            'directory' => 'file-path',
+            'checkbox' => 'bool',
+            'boolean' => 'bool',
+            'switch' => 'bool',
+            'text' => 'string',
+            'number' => 'integer',
+            'select' => 'set',
+        ];
+
+        return $map[$typeOld] ?? $typeOld;
     }
 }

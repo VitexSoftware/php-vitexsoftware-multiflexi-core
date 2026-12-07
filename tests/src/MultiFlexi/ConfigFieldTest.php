@@ -232,4 +232,44 @@ class ConfigFieldTest extends \PHPUnit\Framework\TestCase
 
         $this->assertSame(['bootstrap' => 'bootstrap', 'email' => 'email'], $this->object->getOptions());
     }
+
+    /**
+     * @covers \MultiFlexi\ConfigField::setOptions
+     * @covers \MultiFlexi\ConfigField::getOptionLabel
+     * @covers \MultiFlexi\ConfigField::getOptionDescription
+     */
+    public function testMultisetLocalizedOptions(): void
+    {
+        $this->object->setType('multiset');
+        $this->object->setOptions([
+            ['value' => 'debtors', 'label' => ['en' => 'Debtors', 'cs' => 'Dlužníci'], 'description' => ['cs' => 'Popis']],
+            'plain',
+        ]);
+
+        $this->assertTrue($this->object->isMultiValue());
+        $this->assertSame('Dlužníci', $this->object->getOptionLabel('debtors', 'cs_CZ.UTF-8'));
+        $this->assertSame('Debtors', $this->object->getOptionLabel('debtors', 'de_DE'));
+        $this->assertSame('Popis', $this->object->getOptionDescription('debtors', 'cs'));
+        $this->assertSame('plain', $this->object->getOptionLabel('plain', 'cs'));
+    }
+
+    /**
+     * @covers \MultiFlexi\ConfigField::splitValues
+     */
+    public function testSplitValues(): void
+    {
+        $this->assertSame(['a', 'b', 'c'], ConfigField::splitValues('a, b,,c'));
+        $this->assertSame([], ConfigField::splitValues(''));
+        $this->assertSame(['x'], ConfigField::splitValues(['x', '']));
+    }
+
+    /**
+     * @covers \MultiFlexi\Conffield::fixType
+     */
+    public function testFixTypeKeepsNewTypes(): void
+    {
+        $this->assertSame('multiset', \MultiFlexi\Conffield::fixType('multiset'));
+        $this->assertSame('set', \MultiFlexi\Conffield::fixType('select'));
+        $this->assertSame('bool', \MultiFlexi\Conffield::fixType('checkbox'));
+    }
 }

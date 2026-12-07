@@ -47,6 +47,9 @@ class ConfigField
      */
     private array $options = [];
 
+    /** @var array<string, array<string, string>|string> */
+    private array $optionDescriptions = [];
+
     /**
      * ConfigField constructor.
      *
@@ -169,7 +172,7 @@ class ConfigField
      */
     public function setType(string $type): self
     {
-        $allowedTypes = ['string', 'file-path', 'email', 'url', 'integer', 'float', 'bool', 'password', 'secret', 'set', 'text'];
+        $allowedTypes = ['string', 'file-path', 'email', 'url', 'integer', 'float', 'bool', 'password', 'secret', 'set', 'multiset', 'text'];
 
         if (!\in_array($type, $allowedTypes, true)) {
             throw new \InvalidArgumentException("Invalid type: {$type}. Allowed types are: ".implode(', ', $allowedTypes));
@@ -399,37 +402,97 @@ class ConfigField
     }
 
     /**
-     * Set allowed values of the field (type "set").
+     * Set allowed values of the field (types "set" and "multiset").
      *
-     * A plain list is accepted too: each item is then used as both value and label.
+     * Accepted shapes: list of values; value => label map; list of
+     * {value, label, description?} objects. A label may be a string or a
+     * language => string map.
      *
-     * @param array<int|string, string> $options value => label map or list of values
+     * @param array<int|string, mixed> $options
      */
     public function setOptions(array $options): self
     {
         $normalized = [];
+        $descriptions = [];
 
         foreach ($options as $value => $label) {
-            if (\is_int($value)) {
+            if (\is_array($label) && isset($label['value'])) {
+                $key = (string) $label['value'];
+                $normalized[$key] = $label['label'] ?? $key;
+
+                if (isset($label['description'])) {
+                    $descriptions[$key] = $label['description'];
+                }
+            } elseif (\is_int($value)) {
                 $normalized[(string) $label] = (string) $label;
             } else {
-                $normalized[$value] = (string) $label;
+                $normalized[(string) $value] = \is_array($label) ? $label : (string) $label;
             }
         }
 
         $this->options = $normalized;
+        $this->optionDescriptions = $descriptions;
 
         return $this;
     }
 
     /**
-     * Get allowed values of the field (type "set").
+     * Get allowed values of the field.
      *
-     * @return array<string, string> value => label
+     * @return array<string, array<string, string>|string> value => label (string or language map)
      */
     public function getOptions(): array
     {
         return $this->options;
+    }
+
+    /**
+     * Localized label of an option; falls back to en, then first available, then the value.
+     */
+    public function getOptionLabel(string $value, ?string $lang = null): string
+    {
+        return self::pickLocalized($this->options[$value] ?? $value, $lang) ?: $value;
+    }
+
+    /**
+     * Localized description of an option, empty string when none.
+     */
+    public function getOptionDescription(string $value, ?string $lang = null): string
+    {
+        return self::pickLocalized($this->optionDescriptions[$value] ?? '', $lang);
+    }
+
+    public function isMultiValue(): bool
+    {
+        return $this->type === 'multiset';
+    }
+
+    /**
+     * Selected values of a multiset field (CSV or array) as a list.
+     *
+     * @param array<int, string>|string $value
+     *
+     * @return array<int, string>
+     */
+    public static function splitValues($value): array
+    {
+        $list = \is_array($value) ? $value : explode(',', (string) $value);
+
+        return array_values(array_filter(array_map('trim', array_map('strval', $list)), static fn (string $v): bool => $v !== ''));
+    }
+
+    /**
+     * @param array<string, string>|string $text
+     */
+    private static function pickLocalized($text, ?string $lang): string
+    {
+        if (!\is_array($text)) {
+            return (string) $text;
+        }
+
+        $lang = $lang ? strtolower(substr($lang, 0, 2)) : null;
+
+        return (string) ($text[$lang] ?? $text['en'] ?? reset($text) ?: '');
     }
 
     /**

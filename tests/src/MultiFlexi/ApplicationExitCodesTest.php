@@ -40,7 +40,7 @@ class ApplicationExitCodesTest extends \PHPUnit\Framework\TestCase
             'environment' => new \stdClass(),
             'uuid' => self::TEST_UUID,
             'version' => '1.0.0',
-            'schemaVersion' => '3.4.0',
+            'schemaVersion' => '3.5.0',
             'exitCodes' => [
                 '0' => [
                     'description' => ['en' => 'Success', 'cs' => 'Úspěch'],
@@ -160,7 +160,7 @@ class ApplicationExitCodesTest extends \PHPUnit\Framework\TestCase
         $export = json_decode($app->getAppJson(), true);
 
         $this->assertArrayHasKey('exitCodes', $export);
-        $this->assertSame('3.4.0', $export['schemaVersion']);
+        $this->assertSame('3.5.0', $export['schemaVersion']);
         $this->assertEqualsCanonicalizing(['en' => 'Success', 'cs' => 'Úspěch'], $export['exitCodes']['0']['description']);
         $this->assertSame('success', $export['exitCodes']['0']['severity']);
         $this->assertFalse($export['exitCodes']['0']['retry']);
