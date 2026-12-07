@@ -115,11 +115,58 @@ class CredentialAvailabilityCache extends Engine
             return;
         }
 
+        // Keep what the last probe learned (e.g. certificate metadata in
+        // details): a successful job vouches for availability, it does not
+        // know anything about the credential itself.
+        $previous = $this->last($credentialId);
+
         $this->store(
             $credentialId,
-            new CredentialCheckResult(CredentialState::Available, _('A job using this credential finished successfully'), time(), $ttl),
+            new CredentialCheckResult(CredentialState::Available, _('A job using this credential finished successfully'), time(), $ttl, $previous?->details ?? []),
             self::SOURCE_JOB,
         );
+    }
+
+    /**
+     * Last stored result regardless of its ttl (null when never checked).
+     *
+     * For display only - the web UI shows it together with checkedAt instead of
+     * running a probe itself (the probe may need secrets www-data cannot read).
+     * Gates must use cached() / check().
+     */
+    public function last(int $credentialId): ?CredentialCheckResult
+    {
+        $row = $this->row($credentialId);
+
+        return $row === null ? null : self::fromRow($row);
+    }
+
+    /**
+     * Source (probe|job) of the last stored result, null when never checked.
+     */
+    public function lastSource(int $credentialId): ?string
+    {
+        $row = $this->row($credentialId);
+
+        return $row === null ? null : (string) ($row['source'] ?? '');
+    }
+
+    /**
+     * Expire the stored result so the next privileged caller (housekeeper
+     * cycle, executor gate) runs the live check again. State, message and
+     * details stay for display meanwhile.
+     */
+    public function invalidate(int $credentialId): bool
+    {
+        try {
+            $this->getFluentPDO(false, true)->update($this->getMyTable())->set(['ttl' => 0])->where('credentials_id', $credentialId)->execute();
+
+            return true;
+        } catch (\Throwable $exc) {
+            $this->addStatusMessage(sprintf(_('Cannot invalidate credential availability: %s'), $exc->getMessage()), 'debug');
+
+            return false;
+        }
     }
 
     /**

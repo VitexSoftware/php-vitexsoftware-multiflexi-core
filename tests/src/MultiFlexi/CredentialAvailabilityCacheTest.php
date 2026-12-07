@@ -131,6 +131,30 @@ class CredentialAvailabilityCacheTest extends TestCase
         $this->assertSame([], $cache->rows);
     }
 
+    public function testJobSuccessKeepsProbeDetails(): void
+    {
+        $cache = new InMemoryCredentialAvailability();
+        $cache->store(7, new CredentialCheckResult(CredentialState::Available, '', time() - 1000, 300, ['cert_valid_to' => '1893456000']));
+
+        $cache->recordSuccess(7);
+
+        $last = $cache->last(7);
+        $this->assertNotNull($last);
+        $this->assertSame(CredentialState::Available, $last->state);
+        $this->assertSame(['cert_valid_to' => '1893456000'], $last->details);
+        $this->assertSame(CredentialAvailabilityCache::SOURCE_JOB, $cache->lastSource(7));
+    }
+
+    public function testLastIgnoresTtl(): void
+    {
+        $cache = new InMemoryCredentialAvailability();
+        $cache->store(7, new CredentialCheckResult(CredentialState::Misconfigured, 'Certificate is blocked', time() - 10000, 300));
+
+        $this->assertNull($cache->cached(7));
+        $this->assertSame('Certificate is blocked', $cache->last(7)?->message);
+        $this->assertNull($cache->last(8));
+    }
+
     public function testFromRowRoundTrip(): void
     {
         $result = CredentialAvailabilityCache::fromRow([
