@@ -32,8 +32,23 @@ class SecretUnavailableException extends \RuntimeException
     public const NOT_FOUND = 2;
     public const ACCESS_DENIED = 3;
 
+    /**
+     * The location is outside the directories secrets may be read from. Says
+     * nothing about whether the file exists (no file-probing oracle).
+     */
+    public const NOT_ALLOWED = 4;
+
     public function isAccessDenied(): bool
     {
         return $this->getCode() === self::ACCESS_DENIED;
+    }
+
+    /**
+     * Whether the credential cannot be judged by this process - access denied or
+     * a location outside the allowed directories. Report Unknown, not Misconfigured.
+     */
+    public function isUndecidable(): bool
+    {
+        return $this->getCode() === self::ACCESS_DENIED || $this->getCode() === self::NOT_ALLOWED;
     }
 }

@@ -11,6 +11,9 @@ php-vitexsoftware-multiflexi-core (2.13.0) unstable; urgency=medium
   * Security\CertificateInfo: public X.509 metadata of PEM / PKCS#12
     certificates, stored as cert_* details in credential_check so the web
     UI (www-data) never needs the certificate itself (spoje#20897).
+  * FileSecretSource reads only inside MULTIFLEXI_SECRETS_DIRS (default
+    /var/lib/multiflexi/secrets, symlinks resolved); other paths are
+    reported without revealing whether the file exists.
   * CredentialAvailabilityCache: last(), lastSource(), invalidate();
     recordSuccess() keeps the details learned by the last probe.
 

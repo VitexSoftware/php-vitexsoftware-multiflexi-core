@@ -91,7 +91,9 @@ final class CertificateInfo
                 throw new CertificateException(_('Cannot open certificate: wrong password'), CertificateException::WRONG_PASSWORD);
             }
 
-            throw new CertificateException(trim(_('Cannot read PKCS#12 certificate').' '.trim($opensslError)), CertificateException::UNPARSEABLE);
+            // The OpenSSL text travels as the previous exception for privileged
+            // logs only; the message itself is stored and displayed.
+            throw new CertificateException(_('Cannot read PKCS#12 certificate'), CertificateException::UNPARSEABLE, new \RuntimeException(trim($opensslError)));
         }
 
         if (empty($certs['cert'])) {

@@ -18,12 +18,39 @@ namespace MultiFlexi\Security;
 /**
  * Secret stored in a file on the local filesystem (e.g. CERT_FILE).
  *
+ * The path is user-editable (credential form) while the reader is privileged
+ * (multiflexi user), so only files inside the allowed directories are read;
+ * for anything else the caller learns nothing - not even whether it exists.
+ *
  * @no-named-arguments
  */
 final class FileSecretSource implements SecretSource
 {
-    public function __construct(private readonly string $path)
+    public const DEFAULT_DIRS = '/var/lib/multiflexi/secrets';
+
+    /**
+     * @var list<string>
+     */
+    private array $allowedDirs;
+
+    /**
+     * @param null|list<string> $allowedDirs directories secrets may be read from;
+     *                                       null = MULTIFLEXI_SECRETS_DIRS (colon separated),
+     *                                       default /var/lib/multiflexi/secrets
+     */
+    public function __construct(private readonly string $path, ?array $allowedDirs = null)
     {
+        $this->allowedDirs = $allowedDirs ?? self::configuredDirs();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function configuredDirs(): array
+    {
+        $configured = (string) (\Ease\Shared::cfg('MULTIFLEXI_SECRETS_DIRS', '') ?: self::DEFAULT_DIRS);
+
+        return array_values(array_filter(array_map('trim', explode(':', $configured)), static fn (string $dir): bool => $dir !== ''));
     }
 
     #[\Override]
@@ -31,6 +58,10 @@ final class FileSecretSource implements SecretSource
     {
         if ($this->path === '') {
             throw new SecretUnavailableException(_('Secret file path is not set'), SecretUnavailableException::NOT_CONFIGURED);
+        }
+
+        if (!$this->isAllowed()) {
+            throw new SecretUnavailableException(sprintf(_('Secret file is outside the allowed directories (%s)'), implode(', ', $this->allowedDirs)), SecretUnavailableException::NOT_ALLOWED);
         }
 
         if (!file_exists($this->path)) {
@@ -59,6 +90,52 @@ final class FileSecretSource implements SecretSource
     public function getPath(): string
     {
         return $this->path;
+    }
+
+    /**
+     * Whether the path (symlinks resolved) lies inside an allowed directory.
+     */
+    public function isAllowed(): bool
+    {
+        $real = realpath($this->path);
+        // A missing file is judged by its lexical location, so "not found" is
+        // only ever reported inside the allowed directories.
+        $candidate = $real !== false ? $real : self::normalize($this->path);
+
+        if ($candidate === '' || !str_starts_with($candidate, '/')) {
+            return false;
+        }
+
+        foreach ($this->allowedDirs as $dir) {
+            $realDir = realpath($dir) ?: self::normalize($dir);
+
+            if ($realDir !== '' && str_starts_with($candidate, rtrim($realDir, '/').'/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function normalize(string $path): string
+    {
+        $parts = [];
+
+        foreach (explode('/', $path) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+
+            if ($part === '..') {
+                array_pop($parts);
+
+                continue;
+            }
+
+            $parts[] = $part;
+        }
+
+        return str_starts_with($path, '/') ? '/'.implode('/', $parts) : '';
     }
 
     private static function processUser(): string

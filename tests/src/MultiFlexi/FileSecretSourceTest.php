@@ -30,7 +30,7 @@ class FileSecretSourceTest extends TestCase
         file_put_contents($file, 'blob');
 
         try {
-            $source = new FileSecretSource($file);
+            $source = new FileSecretSource($file, [sys_get_temp_dir()]);
             $this->assertSame('blob', $source->fetch());
             $this->assertSame('file:'.$file, $source->describe());
         } finally {
@@ -41,13 +41,13 @@ class FileSecretSourceTest extends TestCase
     public function testEmptyPathIsNotConfigured(): void
     {
         $this->expectExceptionCode(SecretUnavailableException::NOT_CONFIGURED);
-        (new FileSecretSource(''))->fetch();
+        (new FileSecretSource('', [sys_get_temp_dir()]))->fetch();
     }
 
     public function testMissingFile(): void
     {
         try {
-            (new FileSecretSource('/nonexistent/secret.p12'))->fetch();
+            (new FileSecretSource(sys_get_temp_dir().'/nonexistent-secret.p12', [sys_get_temp_dir()]))->fetch();
             $this->fail('exception expected');
         } catch (SecretUnavailableException $exc) {
             $this->assertSame(SecretUnavailableException::NOT_FOUND, $exc->getCode());
@@ -65,7 +65,7 @@ class FileSecretSourceTest extends TestCase
         chmod($file, 0o000);
 
         try {
-            (new FileSecretSource($file))->fetch();
+            (new FileSecretSource($file, [sys_get_temp_dir()]))->fetch();
             $this->fail('exception expected');
         } catch (SecretUnavailableException $exc) {
             $this->assertTrue($exc->isAccessDenied());
@@ -73,5 +73,36 @@ class FileSecretSourceTest extends TestCase
             chmod($file, 0o600);
             unlink($file);
         }
+    }
+
+    public function testOutsideAllowedDirsRevealsNothing(): void
+    {
+        $dir = sys_get_temp_dir().'/mfsecrets'.getmypid();
+        @mkdir($dir);
+        $link = $dir.'/escape.p12';
+        @symlink('/etc/hostname', $link);
+
+        try {
+            foreach (['/etc/hostname', '/etc/no-such-file', $dir.'/../../etc/hostname', $link, 'relative/path.p12'] as $path) {
+                try {
+                    (new FileSecretSource($path, [$dir]))->fetch();
+                    $this->fail('exception expected for '.$path);
+                } catch (SecretUnavailableException $exc) {
+                    $this->assertSame(SecretUnavailableException::NOT_ALLOWED, $exc->getCode(), $path);
+                    $this->assertTrue($exc->isUndecidable());
+                    $this->assertStringNotContainsString('exist', $exc->getMessage());
+                }
+            }
+        } finally {
+            @unlink($link);
+            @rmdir($dir);
+        }
+    }
+
+    public function testDefaultDirectory(): void
+    {
+        $this->assertContains(FileSecretSource::DEFAULT_DIRS, FileSecretSource::configuredDirs());
+        $this->assertFalse((new FileSecretSource('/etc/passwd'))->isAllowed());
+        $this->assertTrue((new FileSecretSource('/var/lib/multiflexi/secrets/x.p12'))->isAllowed());
     }
 }
