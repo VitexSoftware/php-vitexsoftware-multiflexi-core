@@ -140,11 +140,18 @@ class FlowRepository extends DBEngine
                 continue; // drop wires to ignorable/stripped nodes
             }
 
+            $fromPort = (int) ($wire['from_port'] ?? 0);
+            $toPort = (int) ($wire['to_port'] ?? 0);
+
+            if ($fromPort < 0 || $fromPort > 255 || $toPort < 0 || $toPort > 255) {
+                throw new \InvalidArgumentException('Wire port out of range (0-255)');
+            }
+
             $wires[] = [
                 'from_nr_node_id' => $from,
-                'from_port' => (int) ($wire['from_port'] ?? 0),
+                'from_port' => $fromPort,
                 'to_nr_node_id' => $to,
-                'to_port' => (int) ($wire['to_port'] ?? 0),
+                'to_port' => $toPort,
             ];
         }
 

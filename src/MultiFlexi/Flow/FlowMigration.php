@@ -74,6 +74,29 @@ final class FlowMigration
      * @return list<array{rule_id: int, status: string, flow_id: ?int, message: string}> report rows;
      *                                                                                     status is one of created, would-create, exists, error
      */
+    /**
+     * @param list<int> $runtemplateIds
+     *
+     * @return list<int> company ids in the order of the ids; missing templates are omitted
+     */
+    private function companyIds(array $runtemplateIds): array
+    {
+        $pdo = $this->repository->getPdo();
+        $out = [];
+
+        foreach ($runtemplateIds as $id) {
+            $stmt = $pdo->prepare('SELECT company_id FROM runtemplate WHERE id = ?');
+            $stmt->execute([$id]);
+            $company = $stmt->fetchColumn();
+
+            if ($company !== false && $company !== null) {
+                $out[] = (int) $company;
+            }
+        }
+
+        return $out;
+    }
+
     public function migrate(bool $dryRun = true): array
     {
         $rows = (new EventRule())->listingQuery()
@@ -99,6 +122,14 @@ final class FlowMigration
                 continue;
             }
 
+            $companies = $this->companyIds([(int) $rule['runtemplate_source_id'], (int) $rule['runtemplate_id']]);
+
+            if (\count(array_unique($companies)) !== 1 || \count($companies) !== 2) {
+                $report[] = ['rule_id' => $ruleId, 'status' => 'error', 'flow_id' => null, 'message' => 'Source and target RunTemplates belong to different companies (or do not exist); not migrated'];
+
+                continue;
+            }
+
             if ($dryRun) {
                 $report[] = ['rule_id' => $ruleId, 'status' => 'would-create', 'flow_id' => null, 'message' => sprintf('RT #%d -> RT #%d', $rule['runtemplate_source_id'], $rule['runtemplate_id'])];
 
@@ -106,7 +137,7 @@ final class FlowMigration
             }
 
             try {
-                $flow = $this->repository->syncFromDeploy(self::buildPayload($rule));
+                $flow = $this->repository->syncFromDeploy(self::buildPayload($rule) + ['company_id' => (int) $companies[0]]);
                 $engine = new EventRule($ruleId);
                 $engine->updateToSQL(['id' => $ruleId, 'enabled' => 0]);
                 $report[] = ['rule_id' => $ruleId, 'status' => 'created', 'flow_id' => (int) ($flow['id'] ?? 0), 'message' => 'Rule disabled'];
@@ -132,7 +163,13 @@ final class FlowMigration
         $wiresByNode = [];
 
         foreach ($flow['wires'] ?? [] as $wire) {
-            $wiresByNode[$wire['from_nr_node_id']][(int) $wire['from_port']][] = $wire['to_nr_node_id'];
+            $port = (int) $wire['from_port'];
+
+            if ($port < 0 || $port > 255) {
+                continue; // rows are validated on deploy; never allocate from an out-of-range port
+            }
+
+            $wiresByNode[$wire['from_nr_node_id']][$port][] = $wire['to_nr_node_id'];
         }
 
         foreach ($flow['nodes'] ?? [] as $node) {
