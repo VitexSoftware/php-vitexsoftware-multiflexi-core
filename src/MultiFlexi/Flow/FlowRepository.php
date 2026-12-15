@@ -44,12 +44,14 @@ class FlowRepository extends DBEngine
      *   raw_json?
      *
      * @param array<string, mixed> $payload
+     * @param null|list<int>       $allowedCompanyIds companies the caller may use (null = unrestricted)
      *
      * @throws \InvalidArgumentException on validation failure
+     * @throws \DomainException          when the graph touches a company the caller cannot access
      *
      * @return array<string, mixed> Flow + version summary
      */
-    public function syncFromDeploy(array $payload): array
+    public function syncFromDeploy(array $payload, ?array $allowedCompanyIds = null): array
     {
         $tabId = trim((string) ($payload['nodered_tab_id'] ?? ''));
         $name = trim((string) ($payload['name'] ?? ''));
@@ -69,6 +71,24 @@ class FlowRepository extends DBEngine
 
         if ($errors !== []) {
             throw new \InvalidArgumentException(implode('; ', $errors));
+        }
+
+        $companyId = $this->validateRunTemplates($nodesIn, $allowedCompanyIds);
+
+        if (!\array_key_exists('company_id', $payload) && $companyId !== null) {
+            $payload['company_id'] = $companyId;
+        }
+
+        if ($allowedCompanyIds !== null && isset($payload['company_id'])
+            && !\in_array((int) $payload['company_id'], $allowedCompanyIds, true)) {
+            throw new \DomainException('Access to this company is not permitted');
+        }
+
+        $existing = $this->findByNoderedTabId($tabId);
+
+        if ($existing !== null && $allowedCompanyIds !== null
+            && !\in_array((int) ($existing['company_id'] ?? 0), $allowedCompanyIds, true)) {
+            throw new \DomainException('Access to this flow is not permitted');
         }
 
         $nodes = [];
@@ -214,6 +234,57 @@ class FlowRepository extends DBEngine
         $flowEngine->dbsync();
 
         return $this->exportFlow($flowId);
+    }
+
+    /**
+     * Check that every RunTemplate used by the graph exists, is active and is accessible.
+     *
+     * @param list<array<string, mixed>> $nodesIn
+     * @param null|list<int>             $allowedCompanyIds null = unrestricted
+     *
+     * @throws \InvalidArgumentException unknown or inactive RunTemplate
+     * @throws \DomainException          RunTemplate of a company the caller cannot access
+     *
+     * @return null|int company id when all RunTemplates belong to a single company
+     */
+    public function validateRunTemplates(array $nodesIn, ?array $allowedCompanyIds = null): ?int
+    {
+        $stmt = $this->getPdo()->prepare('SELECT id, company_id, active FROM runtemplate WHERE id = ?');
+        $companies = [];
+
+        foreach ($nodesIn as $node) {
+            if (($node['type'] ?? '') !== 'multiflexi-runtemplate') {
+                continue;
+            }
+
+            $config = \is_array($node['config'] ?? null) ? $node['config'] : $node;
+            $rtId = (int) ($config['runtemplateId'] ?? $config['runtemplate_id'] ?? 0);
+
+            if ($rtId <= 0) {
+                continue; // design-time placeholder without selection
+            }
+
+            $stmt->execute([$rtId]);
+            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+
+            if (!$row) {
+                throw new \InvalidArgumentException(sprintf('RunTemplate #%d does not exist', $rtId));
+            }
+
+            if (empty($row['active'])) {
+                throw new \InvalidArgumentException(sprintf('RunTemplate #%d is not active', $rtId));
+            }
+
+            $companyId = (int) $row['company_id'];
+
+            if ($allowedCompanyIds !== null && !\in_array($companyId, $allowedCompanyIds, true)) {
+                throw new \DomainException(sprintf('RunTemplate #%d belongs to a company you cannot access', $rtId));
+            }
+
+            $companies[$companyId] = true;
+        }
+
+        return \count($companies) === 1 ? (int) array_key_first($companies) : null;
     }
 
     /**
@@ -450,6 +521,80 @@ class FlowRepository extends DBEngine
         $row = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         return ((int) ($row['max_v'] ?? 0)) + 1;
+    }
+
+    /**
+     * Create a manually requested run: the start node is marked completed and
+     * its downstream steps become ready, so the eventor picks the run up on the next tick.
+     *
+     * @param array<string, mixed> $payload Data made available as msg.payload
+     *
+     * @return null|int New run id, or null when the flow is disabled or has no startable node
+     */
+    public function requestManualRun(int $flowId, array $payload = [], ?string $nodeId = null): ?int
+    {
+        $flow = $this->exportFlow($flowId);
+        $versionId = (int) ($flow['current_version_id'] ?? 0);
+
+        if ($versionId <= 0 || !$flow['enabled']) {
+            return null;
+        }
+
+        $startNodeId = $nodeId;
+
+        if ($startNodeId === null) {
+            foreach ($flow['nodes'] as $node) {
+                $config = \is_array($node['config']) ? $node['config'] : (json_decode((string) $node['config'], true) ?: []);
+
+                if (FlowExecutableCatalog::isTrigger((string) $node['type'])
+                    || ($node['type'] === 'multiflexi-runtemplate' && self::isJobTrigger($config, (int) ($config['runtemplateId'] ?? $config['runtemplate_id'] ?? 0)))) {
+                    $startNodeId = (string) $node['nr_node_id'];
+
+                    break;
+                }
+            }
+        }
+
+        if ($startNodeId === null) {
+            return null;
+        }
+
+        $msg = new FlowMsg(payload: $payload, meta: ['trigger' => 'manual', 'flow_id' => $flowId]);
+        $run = new FlowRun();
+        $run->setDataValue('flow_id', $flowId);
+        $run->setDataValue('flow_version_id', $versionId);
+        $run->setDataValue('company_id', $flow['company_id'] ?? null);
+        $run->setDataValue('idempotency_key', 'manual:'.bin2hex(random_bytes(8)));
+        $run->setDataValue('trigger_json', $msg->toJson());
+        $run->setDataValue('status', FlowRun::STATUS_RUNNING);
+        $run->setDataValue('started', date('Y-m-d H:i:s'));
+
+        if (!$run->dbsync()) {
+            return null;
+        }
+
+        $runId = (int) $run->getMyKey();
+        $pdo = $this->getPdo();
+        $pdo->prepare(
+            'INSERT INTO flow_run_step (flow_run_id, nr_node_id, status, output_json, output_port) VALUES (?, ?, ?, ?, 0)',
+        )->execute([$runId, $startNodeId, FlowRunStep::STATUS_COMPLETED, $msg->toJson()]);
+
+        $seen = [];
+
+        foreach ($this->getWires($versionId) as $wire) {
+            $to = (string) $wire['to_nr_node_id'];
+
+            if ((string) $wire['from_nr_node_id'] !== $startNodeId || (int) $wire['from_port'] !== 0 || isset($seen[$to])) {
+                continue;
+            }
+
+            $seen[$to] = true;
+            $pdo->prepare(
+                'INSERT INTO flow_run_step (flow_run_id, nr_node_id, status, input_json) VALUES (?, ?, ?, ?)',
+            )->execute([$runId, $to, FlowRunStep::STATUS_READY, $msg->toJson()]);
+        }
+
+        return $runId;
     }
 
     /**
