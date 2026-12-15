@@ -73,23 +73,32 @@ class FlowRepository extends DBEngine
             throw new \InvalidArgumentException(implode('; ', $errors));
         }
 
-        $companyId = $this->validateRunTemplates($nodesIn, $allowedCompanyIds);
-
-        if (!\array_key_exists('company_id', $payload) && $companyId !== null) {
-            $payload['company_id'] = $companyId;
-        }
-
-        if ($allowedCompanyIds !== null && isset($payload['company_id'])
-            && !\in_array((int) $payload['company_id'], $allowedCompanyIds, true)) {
-            throw new \DomainException('Access to this company is not permitted');
-        }
-
         $existing = $this->findByNoderedTabId($tabId);
 
         if ($existing !== null && $allowedCompanyIds !== null
             && !\in_array((int) ($existing['company_id'] ?? 0), $allowedCompanyIds, true)) {
             throw new \DomainException('Access to this flow is not permitted');
         }
+
+        if ($allowedCompanyIds !== null) {
+            foreach ($nodesIn as $node) {
+                if (FlowExecutableCatalog::isTrigger((string) ($node['type'] ?? ''))) {
+                    throw new \DomainException('Event triggers are restricted to administrators');
+                }
+            }
+        }
+
+        // Effective company: explicit payload value, else the existing flow, else derived from RunTemplates.
+        $explicit = $payload['company_id'] ?? ($existing['company_id'] ?? null);
+        $explicit = $explicit === null || $explicit === '' ? null : (int) $explicit;
+        $companyId = $this->validateRunTemplates($nodesIn, $allowedCompanyIds, $explicit);
+        $effective = $explicit ?? $companyId;
+
+        if ($allowedCompanyIds !== null && ($effective === null || !\in_array($effective, $allowedCompanyIds, true))) {
+            throw new \DomainException('A flow must belong to a company you can access');
+        }
+
+        $payload['company_id'] = $effective;
 
         $nodes = [];
 
@@ -241,13 +250,14 @@ class FlowRepository extends DBEngine
      *
      * @param list<array<string, mixed>> $nodesIn
      * @param null|list<int>             $allowedCompanyIds null = unrestricted
+     * @param null|int                   $flowCompanyId     when set, every RunTemplate must belong to this company
      *
      * @throws \InvalidArgumentException unknown or inactive RunTemplate
      * @throws \DomainException          RunTemplate of a company the caller cannot access
      *
      * @return null|int company id when all RunTemplates belong to a single company
      */
-    public function validateRunTemplates(array $nodesIn, ?array $allowedCompanyIds = null): ?int
+    public function validateRunTemplates(array $nodesIn, ?array $allowedCompanyIds = null, ?int $flowCompanyId = null): ?int
     {
         $stmt = $this->getPdo()->prepare('SELECT id, company_id, active FROM runtemplate WHERE id = ?');
         $companies = [];
@@ -279,6 +289,10 @@ class FlowRepository extends DBEngine
 
             if ($allowedCompanyIds !== null && !\in_array($companyId, $allowedCompanyIds, true)) {
                 throw new \DomainException(sprintf('RunTemplate #%d belongs to a company you cannot access', $rtId));
+            }
+
+            if ($flowCompanyId !== null && $companyId !== $flowCompanyId) {
+                throw new \DomainException(sprintf('RunTemplate #%d does not belong to the flow company', $rtId));
             }
 
             $companies[$companyId] = true;
@@ -528,19 +542,40 @@ class FlowRepository extends DBEngine
      * its downstream steps become ready, so the eventor picks the run up on the next tick.
      *
      * @param array<string, mixed> $payload Data made available as msg.payload
+     * @param null|list<int>       $allowedCompanyIds caller's companies (null = unrestricted)
+     *
+     * @throws \DomainException when the caller may not run this flow
      *
      * @return null|int New run id, or null when the flow is disabled or has no startable node
      */
-    public function requestManualRun(int $flowId, array $payload = [], ?string $nodeId = null): ?int
+    public function requestManualRun(int $flowId, array $payload = [], ?string $nodeId = null, ?array $allowedCompanyIds = null): ?int
     {
         $flow = $this->exportFlow($flowId);
+
+        if ($allowedCompanyIds !== null) {
+            if (!\in_array((int) ($flow['company_id'] ?? 0), $allowedCompanyIds, true)) {
+                throw new \DomainException('Access to this flow is not permitted');
+            }
+
+            $this->validateRunTemplates($flow['nodes'], $allowedCompanyIds, (int) $flow['company_id']);
+        }
         $versionId = (int) ($flow['current_version_id'] ?? 0);
 
         if ($versionId <= 0 || !$flow['enabled']) {
             return null;
         }
 
-        $startNodeId = $nodeId;
+        $startNodeId = null;
+
+        foreach ($flow['nodes'] as $node) {
+            if ($nodeId !== null && (string) $node['nr_node_id'] === $nodeId) {
+                $startNodeId = $nodeId; // only nodes of the current version can start a run
+            }
+        }
+
+        if ($nodeId !== null && $startNodeId === null) {
+            return null;
+        }
 
         if ($startNodeId === null) {
             foreach ($flow['nodes'] as $node) {
