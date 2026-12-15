@@ -340,6 +340,77 @@ class FlowRepository extends DBEngine
     }
 
     /**
+     * Find flows started by the completion of a RunTemplate job.
+     *
+     * A `multiflexi-runtemplate` node with `trigger` enabled does not schedule
+     * the RunTemplate; instead the flow starts whenever a job of that
+     * RunTemplate finishes outside of any flow run.
+     *
+     * @return list<array{flow: array, version_id: int, trigger_node: array}>
+     */
+    public function findTriggersForJob(int $runtemplateId): array
+    {
+        $pdo = $this->getPdo();
+        $stmt = $pdo->prepare(
+            'SELECT f.*, n.nr_node_id, n.type AS trigger_type, n.config AS trigger_config, n.name AS trigger_name,
+                    fv.id AS version_id, fv.interpreter_capability
+             FROM flow f
+             INNER JOIN flow_version fv ON fv.id = f.current_version_id
+             INNER JOIN flow_node n ON n.flow_version_id = fv.id AND n.type = ?
+             WHERE f.enabled = 1',
+        );
+        $stmt->execute(['multiflexi-runtemplate']);
+        $matches = [];
+
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $config = json_decode((string) ($row['trigger_config'] ?? '{}'), true) ?: [];
+
+            if (!self::isJobTrigger($config, $runtemplateId)) {
+                continue;
+            }
+
+            if (!$this->capabilityOk((string) ($row['interpreter_capability'] ?? '0'))) {
+                continue;
+            }
+
+            $matches[] = [
+                'flow' => [
+                    'id' => (int) $row['id'],
+                    'name' => $row['name'],
+                    'company_id' => $row['company_id'],
+                    'nodered_tab_id' => $row['nodered_tab_id'],
+                ],
+                'version_id' => (int) $row['version_id'],
+                'trigger_node' => [
+                    'nr_node_id' => $row['nr_node_id'],
+                    'type' => $row['trigger_type'],
+                    'name' => $row['trigger_name'],
+                    'config' => $config,
+                ],
+            ];
+        }
+
+        return $matches;
+    }
+
+    /**
+     * Is this multiflexi-runtemplate node config a job-completion trigger for the RunTemplate?
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function isJobTrigger(array $config, int $runtemplateId): bool
+    {
+        $trigger = $config['trigger'] ?? false;
+
+        if (\is_string($trigger)) {
+            $trigger = \in_array(strtolower($trigger), ['1', 'true', 'yes', 'on'], true);
+        }
+
+        return (bool) $trigger
+            && (int) ($config['runtemplateId'] ?? $config['runtemplate_id'] ?? 0) === $runtemplateId;
+    }
+
+    /**
      * @param array<string, mixed> $config
      * @param array<string, mixed> $change
      */
