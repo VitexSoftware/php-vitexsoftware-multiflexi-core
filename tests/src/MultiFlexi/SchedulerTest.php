@@ -168,18 +168,52 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals('n/a', Scheduler::intervalToCode('bad'));
     }
 
-    /**
-     * @covers \MultiFlexi\Scheduler::getCurrentJobs
-     */
-    public function testGetCurrentJobsThrowsOnUnsupportedDb(): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('queueTimezones')]
+    public function testGetCurrentJobsUsesApplicationClock(?string $configuredTimezone, string $runtimeTimezone): void
     {
-        $scheduler = $this->getMockBuilder(Scheduler::class)
-            ->onlyMethods(['getPdo'])
-            ->getMock();
-        $pdo = $this->createMock(\PDO::class);
-        $pdo->method('getAttribute')->willReturn('unknown');
-        $scheduler->method('getPdo')->willReturn($pdo);
-        $this->expectException(\Exception::class);
-        $scheduler->getCurrentJobs();
+        $previousTimezone = date_default_timezone_get();
+        $previousConfig = getenv('MULTIFLEXI_TIMEZONE');
+        date_default_timezone_set($runtimeTimezone);
+        putenv($configuredTimezone === null ? 'MULTIFLEXI_TIMEZONE' : 'MULTIFLEXI_TIMEZONE='.$configuredTimezone);
+
+        try {
+            $timezone = new \DateTimeZone($configuredTimezone ?: $runtimeTimezone);
+            $before = new \DateTimeImmutable('now', $timezone);
+            $pdo = $this->createStub(\PDO::class);
+            $query = (new \Envms\FluentPDO\Query($pdo))->from('schedule');
+
+            $scheduler = $this->getMockBuilder(Scheduler::class)
+                ->disableOriginalConstructor()
+                ->onlyMethods(['getPdo', 'listingQuery'])
+                ->getMock();
+            $scheduler->expects($this->never())->method('getPdo');
+            $scheduler->method('listingQuery')->willReturn($query);
+
+            $this->assertSame($query, $scheduler->getCurrentJobs());
+            $after = new \DateTimeImmutable('now', $timezone);
+            $this->assertStringContainsString('after < ?', $query->getQuery());
+            $this->assertStringContainsString('ORDER BY after', $query->getQuery());
+            $parameters = $query->getParameters();
+            $this->assertCount(1, $parameters);
+            $this->assertGreaterThanOrEqual($before->format('Y-m-d H:i:s'), $parameters[0]);
+            $this->assertLessThanOrEqual($after->format('Y-m-d H:i:s'), $parameters[0]);
+        } finally {
+            date_default_timezone_set($previousTimezone);
+            putenv($previousConfig === false ? 'MULTIFLEXI_TIMEZONE' : 'MULTIFLEXI_TIMEZONE='.$previousConfig);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{?string, string}>
+     */
+    public static function queueTimezones(): iterable
+    {
+        return [
+            'configured Prague, runtime UTC' => ['Europe/Prague', 'UTC'],
+            'configured UTC, runtime Prague' => ['UTC', 'Europe/Prague'],
+            'southern hemisphere daylight saving' => ['Australia/Sydney', 'UTC'],
+            'unconfigured timezone' => [null, 'Europe/Prague'],
+            'empty timezone' => ['', 'UTC'],
+        ];
     }
 }

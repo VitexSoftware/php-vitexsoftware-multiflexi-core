@@ -33,6 +33,15 @@ The MultiFlexi core provides a rich set of PHP classes for managing flexible, mu
 - **Scheduler**: Handles job scheduling and timing
 - **ScheduleLister**: Lists and manages scheduled jobs
 
+Queue timestamps use the MultiFlexi instance's local wall clock. Set
+`MULTIFLEXI_TIMEZONE` (for example, `Europe/Prague`) consistently for the scheduler,
+executor, CLI, and web application, then restart long-running services. Queue
+selection compares timestamps with the application clock, not the database
+server's `NOW()`, so MariaDB and other database servers can remain in UTC.
+Without an explicit setting, queue selection uses the PHP runtime timezone.
+Changing the instance timezone does not migrate already queued timestamps;
+review pending schedules before switching an existing installation.
+
 ### Action System
 
 Actions extend `CommonAction` and provide automated integrations and workflows:

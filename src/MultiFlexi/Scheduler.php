@@ -332,35 +332,16 @@ class Scheduler extends Engine
     }
 
     /**
-     * @return int
+     * Select due jobs using the same wall clock as stored schedule timestamps.
+     *
+     * @return \Envms\FluentPDO\Queries\Select
      */
     public function getCurrentJobs()
     {
-        $databaseType = $this->getPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        $timezone = \Ease\Shared::cfg('MULTIFLEXI_TIMEZONE') ?: date_default_timezone_get();
+        $now = new \DateTimeImmutable('now', new \DateTimeZone($timezone));
 
-        switch ($databaseType) {
-            case 'mysql':
-                $condition = 'UNIX_TIMESTAMP(after) < UNIX_TIMESTAMP(NOW())';
-
-                break;
-            case 'sqlite':
-                $condition = "strftime('%s', after) < strftime('%s', 'now')";
-
-                break;
-            case 'pgsql':
-                $condition = 'EXTRACT(EPOCH FROM after) < EXTRACT(EPOCH FROM NOW())';
-
-                break;
-            case 'sqlsrv':
-                $condition = "DATEDIFF(second, '1970-01-01', after) < DATEDIFF(second, '1970-01-01', GETDATE())";
-
-                break;
-
-            default:
-                throw new \Exception('Unsupported database type '.$databaseType);
-        }
-
-        return $this->listingQuery()->orderBy('after')->where($condition);
+        return $this->listingQuery()->orderBy('after')->where('after < ?', $now->format('Y-m-d H:i:s'));
     }
 
     /**
