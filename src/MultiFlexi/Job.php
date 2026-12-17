@@ -39,6 +39,7 @@ class Job extends DBEngine
      * to a job spawned by the cron scheduler for a RunTemplate's interval), and
      * therefore must not affect RunTemplate::next_schedule/last_schedule bookkeeping.
      */
+    private const EXPIRY_GRACE = 60;
     private const ADHOC_SCHEDULE_TYPES = [
         self::SCHEDULE_TYPE_ADHOC,
         self::SCHEDULE_TYPE_ADHOC_WEB,
@@ -519,15 +520,118 @@ class Job extends DBEngine
     }
 
     /**
+     * Is this an interval (cron) job whose successor takes over its work?
+     * Manual and event-triggered jobs are not: they have no time limit.
+     */
+    public function isPeriodic(): bool
+    {
+        if (self::isAdhocScheduleType($this->getDataValue('schedule_type'))) {
+            return false;
+        }
+
+        $taskId = (int) $this->getDataValue('task_id');
+
+        if ($taskId > 0) {
+            return (new Task($taskId))->getDataValue('origin') !== Task::ORIGIN_EVENT;
+        }
+
+        return !\in_array((string) $this->getRuntemplate()?->getDataValue('interv'), ['', 'n'], true);
+    }
+
+    /**
+     * May the user ask for another run of this job? Only a blocked job which
+     * no successor replaces.
+     */
+    public function isRerunnable(): bool
+    {
+        return $this->isBlockedNeverExecuted() && !$this->isPeriodic();
+    }
+
+    /**
+     * Until when a periodic job may still be launched.
+     *
+     * @return null|\DateTime null when the job has no time limit
+     */
+    public function getExpiry(): ?\DateTime
+    {
+        if (!$this->isPeriodic()) {
+            return null;
+        }
+
+        $scheduled = new \DateTime((string) $this->getDataValue('schedule'));
+        $taskId = (int) $this->getDataValue('task_id');
+
+        if ($taskId > 0) {
+            $expiry = (new Task($taskId))->getExpiry();
+
+            // A startup delay longer than the deadline must not kill every job
+            return $expiry === null ? null : max($expiry, $scheduled);
+        }
+
+        // Custom cron has no Task: the window ends when the successor is due
+        $runTemplate = $this->getRuntemplate();
+        $interv = (string) $runTemplate->getDataValue('interv');
+        $expression = $interv === 'c' ? (string) $runTemplate->getDataValue('cron') : (Scheduler::$intervCron[$interv] ?? '');
+
+        if (!\Cron\CronExpression::isValidExpression($expression)) {
+            return null;
+        }
+
+        return \DateTime::createFromInterface((new \Cron\CronExpression($expression))->getNextRunDate($scheduled));
+    }
+
+    /**
+     * Give up a periodic job whose time window has passed before it could start.
+     *
+     * @return bool true when the job was closed and must not be launched
+     */
+    public function denyWhenExpired(): bool
+    {
+        if (!empty($this->getDataValue('begin'))) {
+            return false;
+        }
+
+        $expiry = $this->getExpiry();
+
+        // The last credential check is planned exactly at the expiry
+        if ($expiry === null || time() <= $expiry->getTimestamp() + self::EXPIRY_GRACE) {
+            return false;
+        }
+
+        $reason = sprintf(_('Time window passed at %s; the next run takes over'), $expiry->format('Y-m-d H:i:s'));
+        $previous = (string) $this->getDataValue('block_reason');
+        $this->updateToSQL([
+            'block_reason' => $previous === '' ? $reason : $reason.' ('.$previous.')',
+            'blocked_at' => (new \DateTime())->format('Y-m-d H:i:s'),
+        ], ['id' => $this->getMyKey()]);
+        $this->markUnexecuted(75);
+
+        $taskId = (int) $this->getDataValue('task_id');
+
+        if ($taskId > 0) {
+            $task = new Task($taskId);
+
+            if (\in_array($task->getDataValue('state'), [Task::STATE_OPEN, Task::STATE_RUNNING], true)) {
+                $task->markFailed();
+            }
+        }
+
+        $this->addStatusMessage(sprintf(_('Job #%d was not launched: %s'), (int) $this->getMyKey(), $reason), 'warning');
+
+        return true;
+    }
+
+    /**
      * Return a blocked, never executed job to the pending state so it can be
      * scheduled again. The stored environment is kept, so the job runs with the
      * same inputs (e.g. the values of the triggering event).
      *
-     * @return bool false when the job is not a blocked one and was left untouched
+     * @return bool false when the job is not a blocked non-periodic one and was
+     *              left untouched
      */
     public function resetForRerun(): bool
     {
-        if (!$this->isBlockedNeverExecuted()) {
+        if (!$this->isRerunnable()) {
             return false;
         }
 

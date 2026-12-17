@@ -336,4 +336,39 @@ class TaskTest extends TestCase
 
         $this->assertNull($task->getDeferUntilAvailableTime(60));
     }
+
+    // -------------------------------------------------------------------------
+    // Time limit
+    // -------------------------------------------------------------------------
+
+    /**
+     * @covers \MultiFlexi\Task::getExpiry
+     * @covers \MultiFlexi\Task::getDeferUntilAvailableTime
+     */
+    public function testEventTaskWithoutTimeLimitWaitsForever(): void
+    {
+        $task = $this->makeTask([
+            'window_start' => (new \DateTime('-30 days'))->format('Y-m-d H:i:s'),
+            'window_end' => null,
+            'deadline' => null,
+        ]);
+
+        $this->assertNull($task->getExpiry());
+        $this->assertFalse($task->isWindowExpired());
+        $this->assertFalse($task->isOverDeadline());
+        $this->assertEqualsWithDelta(900, $task->getDeferUntilAvailableTime(60)->getTimestamp() - time(), 2);
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::materialize
+     */
+    public function testDeadlineBeforeWindowStartFallsBackToWindowEnd(): void
+    {
+        $compute = new \ReflectionMethod(Task::class, 'computeDeadline');
+        $start = new \DateTime('2026-01-01 14:00:00');
+        $end = new \DateTime('2026-01-01 15:00:00');
+
+        $this->assertSame('2026-01-01 15:00:00', $compute->invoke(null, $start, $end, '08:00')->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-01-01 14:30:00', $compute->invoke(null, $start, $end, '+30 minutes')->format('Y-m-d H:i:s'));
+    }
 }

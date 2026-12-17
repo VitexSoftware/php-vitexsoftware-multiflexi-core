@@ -117,6 +117,14 @@ class Task extends DBEngine
             return clone $windowEnd;
         }
 
+        $deadline = self::parseDeadlineOffset($windowStart, $windowEnd, $offset);
+
+        // e.g. "08:00" for a window starting at 14:00 would be born expired
+        return $deadline > $windowStart ? $deadline : clone $windowEnd;
+    }
+
+    private static function parseDeadlineOffset(\DateTime $windowStart, \DateTime $windowEnd, string $offset): \DateTime
+    {
         if (str_starts_with($offset, '+')) {
             $deadline = clone $windowStart;
             $deadline->modify($offset);
@@ -155,15 +163,16 @@ class Task extends DBEngine
             return $existing;
         }
 
+        // An event is not periodic: no successor will do its work, so there is no
+        // time limit - the job runs as soon as it can.
         $now = new \DateTime();
-        $deadline = (clone $now)->modify('+1 day');
 
         $task = new self();
         $task->setData([
             'runtemplate_id' => $rt->getMyKey(),
             'window_start' => $now->format('Y-m-d H:i:s'),
-            'window_end' => $deadline->format('Y-m-d H:i:s'),
-            'deadline' => $deadline->format('Y-m-d H:i:s'),
+            'window_end' => null,
+            'deadline' => null,
             'state' => self::STATE_OPEN,
             'attempts' => 0,
             'origin' => self::ORIGIN_EVENT,
@@ -258,10 +267,10 @@ class Task extends DBEngine
     public function fulfill(Job $job): void
     {
         $now = new \DateTime();
-        $deadline = new \DateTime((string) $this->getDataValue('deadline'));
+        $deadline = $this->getDataValue('deadline');
         $rt = new RunTemplate((int) $this->getDataValue('runtemplate_id'));
 
-        if ($now > $deadline && (bool) $rt->getDataValue('allow_late')) {
+        if (!empty($deadline) && $now > new \DateTime((string) $deadline) && (bool) $rt->getDataValue('allow_late')) {
             $state = self::STATE_FULFILLED_LATE;
         } else {
             $state = self::STATE_FULFILLED;
@@ -326,23 +335,47 @@ class Task extends DBEngine
     }
 
     /**
+     * The last moment a job of this Task still makes sense: the deadline, or the
+     * window end when a late success is accepted (allow_late).
+     *
+     * @return null|\DateTime null for a Task without a time limit (event)
+     */
+    public function getExpiry(): ?\DateTime
+    {
+        $deadline = (string) $this->getDataValue('deadline');
+        $windowEnd = (string) $this->getDataValue('window_end');
+
+        if ($deadline === '') {
+            return $windowEnd === '' ? null : new \DateTime($windowEnd);
+        }
+
+        if ($windowEnd !== '' && $windowEnd > $deadline
+            && (bool) (new RunTemplate((int) $this->getDataValue('runtemplate_id')))->getDataValue('allow_late')
+        ) {
+            return new \DateTime($windowEnd);
+        }
+
+        return new \DateTime($deadline);
+    }
+
+    /**
      * When to check again for a credential which is temporarily unavailable.
      *
      * A blocked job never ran, so this does not consume the retry budget
      * (max_attempts). The gap grows with the time already waited, starting at
      * the credential check TTL (at least a minute) and never exceeding 15
-     * minutes. The last check happens at the deadline.
+     * minutes. The last check happens at the expiry of the Task.
      *
      * @param int $ttl seconds for which the failed availability check stays valid
      *
-     * @return null|\DateTime null when the deadline has passed
+     * @return null|\DateTime null when the Task has expired
      */
     public function getDeferUntilAvailableTime(int $ttl): ?\DateTime
     {
-        $deadline = new \DateTime((string) ($this->getDataValue('deadline') ?: $this->getDataValue('window_end')));
+        $expiry = $this->getExpiry();
         $now = new \DateTime();
 
-        if ($now >= $deadline) {
+        if ($expiry !== null && $now >= $expiry) {
             return null;
         }
 
@@ -350,8 +383,9 @@ class Task extends DBEngine
         $minGap = min($maxGap, max($ttl, 60));
         $waited = max(0, $now->getTimestamp() - (new \DateTime((string) $this->getDataValue('window_start')))->getTimestamp());
         $delay = max($minGap, min($maxGap, intdiv($waited, 4)));
+        $next = $now->modify('+'.$delay.' seconds');
 
-        return min($now->modify('+'.$delay.' seconds'), $deadline);
+        return $expiry === null ? $next : min($next, $expiry);
     }
 
     /**
@@ -395,9 +429,9 @@ class Task extends DBEngine
         $next = new \DateTime();
         $next->modify('+'.$delay.' seconds');
 
-        $deadline = new \DateTime((string) $this->getDataValue('deadline'));
+        $deadline = (string) $this->getDataValue('deadline');
 
-        return $next <= $deadline ? $next : null;
+        return $deadline === '' || $next <= new \DateTime($deadline) ? $next : null;
     }
 
     /**
@@ -405,7 +439,9 @@ class Task extends DBEngine
      */
     public function isOverDeadline(): bool
     {
-        return new \DateTime() > new \DateTime((string) $this->getDataValue('deadline'));
+        $deadline = (string) $this->getDataValue('deadline');
+
+        return $deadline !== '' && new \DateTime() > new \DateTime($deadline);
     }
 
     /**
@@ -413,7 +449,9 @@ class Task extends DBEngine
      */
     public function isWindowExpired(): bool
     {
-        return new \DateTime() > new \DateTime((string) $this->getDataValue('window_end'));
+        $windowEnd = (string) $this->getDataValue('window_end');
+
+        return $windowEnd !== '' && new \DateTime() > new \DateTime($windowEnd);
     }
 
     /**
@@ -455,7 +493,7 @@ class Task extends DBEngine
         $task = new self();
         $stale = $task->listingQuery()
             ->where('state IN (?, ?)', [self::STATE_OPEN, self::STATE_RUNNING])
-            ->where('window_end < NOW()')
+            ->where('window_end < ?', (new \DateTime())->format('Y-m-d H:i:s'))
             ->fetchAll();
 
         foreach ($stale as $row) {
