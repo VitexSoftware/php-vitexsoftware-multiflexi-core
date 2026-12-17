@@ -314,6 +314,47 @@ class Task extends DBEngine
     }
 
     /**
+     * Put the task back to the open state without counting an attempt.
+     */
+    public function reopen(): void
+    {
+        $this->updateToSQL(
+            ['state' => self::STATE_OPEN],
+            ['id' => $this->getMyKey()],
+        );
+        $this->setDataValue('state', self::STATE_OPEN);
+    }
+
+    /**
+     * When to check again for a credential which is temporarily unavailable.
+     *
+     * A blocked job never ran, so this does not consume the retry budget
+     * (max_attempts). The gap grows with the time already waited, starting at
+     * the credential check TTL (at least a minute) and never exceeding 15
+     * minutes. The last check happens at the deadline.
+     *
+     * @param int $ttl seconds for which the failed availability check stays valid
+     *
+     * @return null|\DateTime null when the deadline has passed
+     */
+    public function getDeferUntilAvailableTime(int $ttl): ?\DateTime
+    {
+        $deadline = new \DateTime((string) ($this->getDataValue('deadline') ?: $this->getDataValue('window_end')));
+        $now = new \DateTime();
+
+        if ($now >= $deadline) {
+            return null;
+        }
+
+        $maxGap = 900;
+        $minGap = min($maxGap, max($ttl, 60));
+        $waited = max(0, $now->getTimestamp() - (new \DateTime((string) $this->getDataValue('window_start')))->getTimestamp());
+        $delay = max($minGap, min($maxGap, intdiv($waited, 4)));
+
+        return min($now->modify('+'.$delay.' seconds'), $deadline);
+    }
+
+    /**
      * Whether another job attempt can be made for this task.
      */
     public function canRetry(): bool

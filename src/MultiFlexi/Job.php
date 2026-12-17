@@ -351,6 +351,9 @@ class Job extends DBEngine
             'command' => $this->executorCommandForStorage(),
             'runtemplate_id' => $this->getRuntemplate()->getMyKey(),
             'begin' => new \Envms\FluentPDO\Literal(\Ease\Shared::cfg('DB_CONNECTION') === 'sqlite' ? "date('now')" : 'NOW()'),
+            // The job is really running now, an earlier deferral no longer applies
+            'block_reason' => null,
+            'blocked_at' => null,
         ]);
 
         // updateToSQL() writes 'begin' straight to the DB via a raw SQL literal,
@@ -505,6 +508,41 @@ class Job extends DBEngine
             'end'      => $now,
             'exitcode' => $exitCode,
         ], ['id' => $this->getMyKey()]);
+    }
+
+    /**
+     * Was this job given up because a credential was unavailable, without ever running?
+     */
+    public function isBlockedNeverExecuted(): bool
+    {
+        return (int) $this->getDataValue('exitcode') === 75 && !empty($this->getDataValue('block_reason'));
+    }
+
+    /**
+     * Return a blocked, never executed job to the pending state so it can be
+     * scheduled again. The stored environment is kept, so the job runs with the
+     * same inputs (e.g. the values of the triggering event).
+     *
+     * @return bool false when the job is not a blocked one and was left untouched
+     */
+    public function resetForRerun(): bool
+    {
+        if (!$this->isBlockedNeverExecuted()) {
+            return false;
+        }
+
+        $reset = ['begin' => null, 'end' => null, 'exitcode' => null, 'block_reason' => null, 'blocked_at' => null];
+        $this->updateToSQL($reset, ['id' => $this->getMyKey()]);
+
+        foreach ($reset as $column => $value) {
+            $this->setDataValue($column, $value);
+        }
+
+        if ((int) $this->getDataValue('task_id') > 0) {
+            (new Task((int) $this->getDataValue('task_id')))->reopen();
+        }
+
+        return true;
     }
 
     /**

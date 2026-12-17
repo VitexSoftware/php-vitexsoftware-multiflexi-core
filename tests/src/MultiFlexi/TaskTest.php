@@ -280,4 +280,60 @@ class TaskTest extends TestCase
 
         $this->assertSame(Task::STATE_OPEN, $task->getDataValue('state'));
     }
+
+    // -------------------------------------------------------------------------
+    // Deferral while a credential is unavailable
+    // -------------------------------------------------------------------------
+
+    /**
+     * @covers \MultiFlexi\Task::getDeferUntilAvailableTime
+     */
+    public function testDeferStartsAtCredentialTtlAndKeepsAttempts(): void
+    {
+        $task = $this->makeTask(['deadline' => (new \DateTime('+1 day'))->format('Y-m-d H:i:s')]);
+
+        $delay = $task->getDeferUntilAvailableTime(120)->getTimestamp() - time();
+
+        $this->assertEqualsWithDelta(120, $delay, 2);
+        $this->assertSame(0, (int) $task->getDataValue('attempts'));
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::getDeferUntilAvailableTime
+     */
+    public function testDeferGapIsCappedAtFifteenMinutes(): void
+    {
+        $task = $this->makeTask([
+            'window_start' => (new \DateTime('-6 hours'))->format('Y-m-d H:i:s'),
+            'deadline' => (new \DateTime('+1 day'))->format('Y-m-d H:i:s'),
+        ]);
+
+        $delay = $task->getDeferUntilAvailableTime(60)->getTimestamp() - time();
+
+        $this->assertEqualsWithDelta(900, $delay, 2);
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::getDeferUntilAvailableTime
+     */
+    public function testDeferNeverPassesTheDeadline(): void
+    {
+        $deadline = new \DateTime('+30 seconds');
+        $task = $this->makeTask(['deadline' => $deadline->format('Y-m-d H:i:s')]);
+
+        $this->assertSame(
+            $deadline->format('Y-m-d H:i:s'),
+            $task->getDeferUntilAvailableTime(60)->format('Y-m-d H:i:s'),
+        );
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::getDeferUntilAvailableTime
+     */
+    public function testNoDeferAfterDeadline(): void
+    {
+        $task = $this->makeTask(['deadline' => (new \DateTime('-1 second'))->format('Y-m-d H:i:s')]);
+
+        $this->assertNull($task->getDeferUntilAvailableTime(60));
+    }
 }
