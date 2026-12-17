@@ -177,7 +177,7 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
         putenv($configuredTimezone === null ? 'MULTIFLEXI_TIMEZONE' : 'MULTIFLEXI_TIMEZONE='.$configuredTimezone);
 
         try {
-            $timezone = new \DateTimeZone($configuredTimezone ?: $runtimeTimezone);
+            $timezone = new \DateTimeZone($configuredTimezone ?: Scheduler::instanceTimezone());
             $before = new \DateTimeImmutable('now', $timezone);
             $pdo = $this->createStub(\PDO::class);
             $query = (new \Envms\FluentPDO\Query($pdo))->from('schedule');
@@ -197,6 +197,29 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
             $this->assertCount(1, $parameters);
             $this->assertGreaterThanOrEqual($before->format('Y-m-d H:i:s'), $parameters[0]);
             $this->assertLessThanOrEqual($after->format('Y-m-d H:i:s'), $parameters[0]);
+        } finally {
+            date_default_timezone_set($previousTimezone);
+            putenv($previousConfig === false ? 'MULTIFLEXI_TIMEZONE' : 'MULTIFLEXI_TIMEZONE='.$previousConfig);
+        }
+    }
+
+    public function testInstanceTimezoneIgnoresProcessDefault(): void
+    {
+        $previousTimezone = date_default_timezone_get();
+        $previousConfig = getenv('MULTIFLEXI_TIMEZONE');
+        putenv('MULTIFLEXI_TIMEZONE');
+
+        try {
+            date_default_timezone_set('Pacific/Kiritimati');
+            $first = Scheduler::instanceTimezone();
+            date_default_timezone_set('Pacific/Pago_Pago');
+            $second = Scheduler::instanceTimezone();
+
+            if (is_readable('/etc/timezone') || is_link('/etc/localtime')) {
+                $this->assertSame($first, $second);
+            } else {
+                $this->markTestSkipped('No system timezone to detect');
+            }
         } finally {
             date_default_timezone_set($previousTimezone);
             putenv($previousConfig === false ? 'MULTIFLEXI_TIMEZONE' : 'MULTIFLEXI_TIMEZONE='.$previousConfig);

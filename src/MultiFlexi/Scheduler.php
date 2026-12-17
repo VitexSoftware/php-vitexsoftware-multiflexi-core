@@ -332,14 +332,47 @@ class Scheduler extends Engine
     }
 
     /**
+     * Timezone of the queue wall clock, identical for every MultiFlexi process.
+     *
+     * The PHP runtime default is only the last resort: it differs between
+     * processes, which makes jobs due early and endlessly rescheduled.
+     * Detection order matches the scheduler daemon.
+     */
+    public static function instanceTimezone(): string
+    {
+        $configured = \Ease\Shared::cfg('MULTIFLEXI_TIMEZONE');
+
+        if ($configured) {
+            return $configured;
+        }
+
+        $candidates = [];
+
+        if (is_readable('/etc/timezone')) {
+            $candidates[] = trim((string) file_get_contents('/etc/timezone'));
+        }
+
+        if (is_link('/etc/localtime') && preg_match('#zoneinfo/(.+)$#', (string) readlink('/etc/localtime'), $matches)) {
+            $candidates[] = $matches[1];
+        }
+
+        foreach ($candidates as $candidate) {
+            if (\in_array($candidate, \DateTimeZone::listIdentifiers(\DateTimeZone::ALL_WITH_BC), true)) {
+                return $candidate;
+            }
+        }
+
+        return date_default_timezone_get();
+    }
+
+    /**
      * Select due jobs using the same wall clock as stored schedule timestamps.
      *
      * @return \Envms\FluentPDO\Queries\Select
      */
     public function getCurrentJobs()
     {
-        $timezone = \Ease\Shared::cfg('MULTIFLEXI_TIMEZONE') ?: date_default_timezone_get();
-        $now = new \DateTimeImmutable('now', new \DateTimeZone($timezone));
+        $now = new \DateTimeImmutable('now', new \DateTimeZone(self::instanceTimezone()));
 
         return $this->listingQuery()->orderBy('after')->where('after < ?', $now->format('Y-m-d H:i:s'));
     }

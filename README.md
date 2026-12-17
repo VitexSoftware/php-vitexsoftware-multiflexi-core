@@ -38,7 +38,8 @@ Queue timestamps use the MultiFlexi instance's local wall clock. Set
 executor, CLI, and web application, then restart long-running services. Queue
 selection compares timestamps with the application clock, not the database
 server's `NOW()`, so MariaDB and other database servers can remain in UTC.
-Without an explicit setting, queue selection uses the PHP runtime timezone.
+Without an explicit setting, queue selection uses the system timezone
+(`/etc/timezone`, `/etc/localtime`), and only then the PHP runtime timezone.
 Changing the instance timezone does not migrate already queued timestamps;
 review pending schedules before switching an existing installation.
 
