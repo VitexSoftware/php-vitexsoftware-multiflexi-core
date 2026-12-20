@@ -156,6 +156,55 @@ class JobTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A job blocked before it ran (credential unavailable) must not end an
+     * event obligation: the Task stays open and is dispatched again later.
+     *
+     * @covers \MultiFlexi\Job::updateTaskState
+     */
+    public function testBlockedEventTaskIsKeptOpen(): void
+    {
+        $task = new \MultiFlexi\Task();
+        $rtId = (int) $task->getPdo()->query('SELECT id FROM runtemplate ORDER BY id LIMIT 1')->fetchColumn();
+
+        if ($rtId === 0) {
+            $this->markTestSkipped('No RunTemplate in the test database');
+        }
+
+        $task->setData([
+            'runtemplate_id' => $rtId,
+            'window_start' => (new \DateTime())->format('Y-m-d H:i:s'),
+            'window_end' => null,
+            'deadline' => null,
+            'state' => \MultiFlexi\Task::STATE_RUNNING,
+            'attempts' => 0,
+            'origin' => \MultiFlexi\Task::ORIGIN_EVENT,
+            'created_at' => (new \DateTime())->format('Y-m-d H:i:s'),
+        ], true);
+        $taskId = $task->insertToSQL();
+
+        try {
+            $job = new \MultiFlexi\Job();
+            $job->setData([
+                'task_id' => $taskId,
+                'exitcode' => 75,
+                'block_reason' => 'Credential unavailable',
+            ], true);
+            $job->setMyKey(999999);
+
+            $method = new \ReflectionMethod(\MultiFlexi\Job::class, 'updateTaskState');
+            $method->setAccessible(true);
+            $method->invoke($job, 75);
+
+            $reloaded = new \MultiFlexi\Task($taskId);
+            $this->assertSame(\MultiFlexi\Task::STATE_OPEN, $reloaded->getDataValue('state'));
+            $this->assertSame(0, (int) $reloaded->getDataValue('attempts'));
+            $this->assertNotEmpty($reloaded->getDataValue('next_attempt_at'));
+        } finally {
+            $task->deleteFromSQL(['id' => $taskId]);
+        }
+    }
+
+    /**
      * @covers \MultiFlexi\Job::performJob
      */
     public function testperformJob(): void

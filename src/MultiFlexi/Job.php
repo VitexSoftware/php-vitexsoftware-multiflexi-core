@@ -694,6 +694,20 @@ class Job extends DBEngine
             return;
         }
 
+        // A job blocked before it ever ran (credential unavailable, …) is not a
+        // failed attempt. For an event obligation there is no successor window,
+        // so keep it pending and let the eventor dispatch it again when the
+        // service is back instead of ending the paid order here.
+        if ($this->isBlockedNeverExecuted() && $task->isEvent()) {
+            $task->reopenForRetry((new \DateTime())->modify('+'.Task::EVENT_RETRY_MIN_GAP.' seconds'));
+            $this->addStatusMessage(
+                sprintf(_('Task #%d kept open: job #%d was blocked before it ran'), $taskId, (int) $this->getMyKey()),
+                'info',
+            );
+
+            return;
+        }
+
         $task->incrementAttempts();
 
         $nextRetry = $task->getNextRetryTime();

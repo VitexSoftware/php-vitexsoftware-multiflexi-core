@@ -40,6 +40,16 @@ class Task extends DBEngine
     public const STATE_DEAD = 'dead';
     public const ORIGIN_EVENT = 'event';
 
+    /**
+     * Bounds of the retry gap of an event Task, in seconds.
+     *
+     * An event obligation has no successor window, so it is retried until it is
+     * fulfilled (or given up by an operator). The gap is kept short enough to
+     * resume soon after an outage and long enough not to hammer a broken service.
+     */
+    public const EVENT_RETRY_MIN_GAP = 60;
+    public const EVENT_RETRY_MAX_GAP = 900;
+
     public function __construct($identifier = null, array $options = [])
     {
         $this->myTable = 'task';
@@ -160,6 +170,12 @@ class Task extends DBEngine
             $existing->takeData($row);
             $existing->setMyKey((int) $row['id']);
 
+            // The same obligation was delivered again: a Task given up earlier
+            // (service outage, failed attempt) must not swallow the new event.
+            if (\in_array($row['state'], [self::STATE_FAILED, self::STATE_DEAD], true)) {
+                $existing->reopenForRetry();
+            }
+
             return $existing;
         }
 
@@ -198,6 +214,17 @@ class Task extends DBEngine
         $ctx = json_decode((string) $this->getDataValue('context'), true);
 
         return \is_array($ctx) ? $ctx : [];
+    }
+
+    /**
+     * Is this an event-driven obligation (paid order, webhook, …)?
+     *
+     * Unlike a periodic Task it has no successor window: no later run takes
+     * its work over, so it must be retried until it is fulfilled.
+     */
+    public function isEvent(): bool
+    {
+        return $this->getDataValue('origin') === self::ORIGIN_EVENT;
     }
 
     /**
@@ -335,6 +362,28 @@ class Task extends DBEngine
     }
 
     /**
+     * Put a terminal Task back to the open state and make it due again.
+     *
+     * Used when the obligation still exists (a paid order, a re-delivered
+     * event) but an earlier attempt was given up – typically because a
+     * downstream service was unavailable.
+     *
+     * @param null|\DateTime $due when the next attempt should run (default: now)
+     */
+    public function reopenForRetry(?\DateTime $due = null): void
+    {
+        $due ??= new \DateTime();
+        $dueString = $due->format('Y-m-d H:i:s');
+
+        $this->updateToSQL(
+            ['state' => self::STATE_OPEN, 'next_attempt_at' => $dueString],
+            ['id' => $this->getMyKey()],
+        );
+        $this->setDataValue('state', self::STATE_OPEN);
+        $this->setDataValue('next_attempt_at', $dueString);
+    }
+
+    /**
      * The last moment a job of this Task still makes sense: the deadline, or the
      * window end when a late success is accepted (allow_late).
      *
@@ -397,6 +446,13 @@ class Task extends DBEngine
             return false;
         }
 
+        // An event has no successor window: no later run takes its work over,
+        // so the attempt budget of periodic Tasks does not apply. It is retried
+        // until it is fulfilled, or until an operator gives it up.
+        if ($this->isEvent()) {
+            return true;
+        }
+
         $rt = new RunTemplate((int) $this->getDataValue('runtemplate_id'));
         $maxAttempts = max(1, (int) ($rt->getDataValue('max_attempts') ?? 1));
 
@@ -425,6 +481,12 @@ class Task extends DBEngine
             'fixed' => $minGap,
             default => $minGap,
         };
+
+        // Event retries never stop at a budget, so keep them bounded in time:
+        // at least a minute apart, at most the cap, whatever the backoff says.
+        if ($this->isEvent()) {
+            $delay = min(self::EVENT_RETRY_MAX_GAP, max(self::EVENT_RETRY_MIN_GAP, $delay));
+        }
 
         $next = new \DateTime();
         $next->modify('+'.$delay.' seconds');

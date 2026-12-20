@@ -189,6 +189,72 @@ class TaskTest extends TestCase
         }
     }
 
+    /**
+     * An event is an obligation without a successor window: the attempt budget
+     * of periodic Tasks must not end it while the downstream service is down.
+     *
+     * @covers \MultiFlexi\Task::canRetry
+     */
+    public function testEventTaskRetriesBeyondMaxAttempts(): void
+    {
+        $task = $this->makeTask([
+            'origin'     => Task::ORIGIN_EVENT,
+            'window_end' => null,
+            'deadline'   => null,
+            'attempts'   => 50,
+        ]);
+
+        $this->assertTrue($task->canRetry(), 'An event obligation must survive an outage of any length');
+    }
+
+    /**
+     * Retries of event Tasks are spaced: never immediate, never more than the cap.
+     *
+     * @covers \MultiFlexi\Task::getNextRetryTime
+     */
+    public function testEventTaskRetryGapIsClampedToBounds(): void
+    {
+        $task = $this->makeTask([
+            'origin'     => Task::ORIGIN_EVENT,
+            'window_end' => null,
+            'deadline'   => null,
+            'attempts'   => 100,
+        ]);
+
+        $next = $task->getNextRetryTime();
+
+        $this->assertNotNull($next);
+        $delay = $next->getTimestamp() - time();
+        $this->assertGreaterThanOrEqual(Task::EVENT_RETRY_MIN_GAP - 2, $delay);
+        $this->assertLessThanOrEqual(Task::EVENT_RETRY_MAX_GAP + 2, $delay);
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::reopenForRetry
+     */
+    public function testReopenForRetryMakesTaskDueAgain(): void
+    {
+        $task = $this->makeTask(['state' => Task::STATE_FAILED, 'next_attempt_at' => null]);
+
+        $task->reopenForRetry();
+
+        $this->assertSame(Task::STATE_OPEN, $task->getDataValue('state'));
+        $this->assertNotEmpty($task->getDataValue('next_attempt_at'));
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::reopenForRetry
+     */
+    public function testReopenForRetryHonoursGivenDueTime(): void
+    {
+        $task = $this->makeTask(['state' => Task::STATE_DEAD, 'next_attempt_at' => null]);
+        $due = new \DateTime('+5 minutes');
+
+        $task->reopenForRetry($due);
+
+        $this->assertSame($due->format('Y-m-d H:i:s'), $task->getDataValue('next_attempt_at'));
+    }
+
     // -------------------------------------------------------------------------
     // isWindowExpired / isOverDeadline
     // -------------------------------------------------------------------------
