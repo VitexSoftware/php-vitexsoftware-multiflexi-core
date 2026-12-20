@@ -99,11 +99,50 @@ class Company extends DBEngine
             }
         }
 
+        if (\array_key_exists('logo', $data) && !self::isValidLogo(\is_string($data['logo']) ? $data['logo'] : null)) {
+            $data['logo'] = null;
+        }
+
         //            if(empty($this->getDataValue('logo'))){
         //                $data['logo'] = 'data:image/svg+xml;base64,' . base64_encode(\AbraFlexi\ui\CompanyLogo::$none);
         //            }
 
         return parent::takeData($data);
+    }
+
+    /**
+     * Is the value usable as an image source (<img src>)?
+     *
+     * Accepts data:image/...;base64 URIs, http(s) URLs and relative image paths.
+     * Rejects empty values and garbage such as a literal quote pair ('').
+     */
+    public static function isValidLogo(?string $logo): bool
+    {
+        if ($logo === null || trim($logo) === '') {
+            return false;
+        }
+
+        $logo = trim($logo);
+
+        if (preg_match('#^data:image/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$#i', $logo) === 1) {
+            return true;
+        }
+
+        if (preg_match('#^https?://[^\s\'"]+$#i', $logo) === 1) {
+            return true;
+        }
+
+        return preg_match('#^[A-Za-z0-9_./-]+\.(?:svg|png|jpe?g|gif|webp|ico)$#i', $logo) === 1;
+    }
+
+    /**
+     * Logo suitable for <img src>, or null when none is set or the stored value is invalid.
+     */
+    public function getLogoUrl(): ?string
+    {
+        $logo = $this->getDataValue('logo');
+
+        return self::isValidLogo(\is_string($logo) ? $logo : null) ? trim($logo) : null;
     }
 
     /**
