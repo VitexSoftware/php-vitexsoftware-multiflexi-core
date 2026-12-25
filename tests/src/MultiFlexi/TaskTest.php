@@ -192,6 +192,7 @@ class TaskTest extends TestCase
     /**
      * An event is an obligation without a successor window: the attempt budget
      * of periodic Tasks must not end it while the downstream service is down.
+     * A permanent error must not be repeated forever either.
      *
      * @covers \MultiFlexi\Task::canRetry
      */
@@ -201,10 +202,33 @@ class TaskTest extends TestCase
             'origin'     => Task::ORIGIN_EVENT,
             'window_end' => null,
             'deadline'   => null,
-            'attempts'   => 50,
+            'attempts'   => Task::EVENT_MAX_ATTEMPTS - 1,
         ]);
 
-        $this->assertTrue($task->canRetry(), 'An event obligation must survive an outage of any length');
+        $this->assertTrue($task->canRetry(), 'An event obligation must survive a long outage');
+
+        $task->setDataValue('attempts', Task::EVENT_MAX_ATTEMPTS);
+
+        $this->assertFalse($task->canRetry(), 'A permanent error must not be retried forever');
+        $this->assertNull($task->getNextRetryTime());
+    }
+
+    /**
+     * @covers \MultiFlexi\Task::recordAttemptFailure
+     */
+    public function testExhaustedEventTaskIsDead(): void
+    {
+        $task = $this->makeTask([
+            'origin'     => Task::ORIGIN_EVENT,
+            'window_end' => null,
+            'deadline'   => null,
+            'attempts'   => Task::EVENT_MAX_ATTEMPTS - 1,
+        ]);
+
+        $task->recordAttemptFailure('No pricelist item code found');
+
+        $this->assertSame(Task::STATE_DEAD, $task->getDataValue('state'));
+        $this->assertNull($task->getDataValue('next_attempt_at'));
     }
 
     /**
@@ -218,7 +242,7 @@ class TaskTest extends TestCase
             'origin'     => Task::ORIGIN_EVENT,
             'window_end' => null,
             'deadline'   => null,
-            'attempts'   => 100,
+            'attempts'   => Task::EVENT_MAX_ATTEMPTS - 1,
         ]);
 
         $next = $task->getNextRetryTime();

@@ -1,3 +1,13 @@
+php-vitexsoftware-multiflexi-core (2.14.2) unstable; urgency=medium
+
+  * Task: an event obligation is no longer retried forever. After 30 failed
+    attempts (about a day, the gap doubling from 60 s to 1 h) it is given up
+    as dead.
+  * Job: a blocked event job is dispatched again with a growing gap (60 s to
+    15 min) instead of every minute.
+
+ -- vitex <info@vitexsoftware.cz>  Fri, 25 Dec 2026 13:34:13 +0100
+
 php-vitexsoftware-multiflexi-core (2.14.1) unstable; urgency=medium
 
   * Task: an event obligation is retried until it is fulfilled or given up

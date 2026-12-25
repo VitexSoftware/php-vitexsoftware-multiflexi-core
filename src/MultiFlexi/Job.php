@@ -699,7 +699,9 @@ class Job extends DBEngine
         // so keep it pending and let the eventor dispatch it again when the
         // service is back instead of ending the paid order here.
         if ($this->isBlockedNeverExecuted() && $task->isEvent()) {
-            $task->reopenForRetry((new \DateTime())->modify('+'.Task::EVENT_RETRY_MIN_GAP.' seconds'));
+            // The gap grows with the time already waited (60 s .. 15 min), so a
+            // permanently broken credential does not spawn a job every minute.
+            $task->reopenForRetry($task->getDeferUntilAvailableTime(Task::EVENT_RETRY_MIN_GAP));
             $this->addStatusMessage(
                 sprintf(_('Task #%d kept open: job #%d was blocked before it ran'), $taskId, (int) $this->getMyKey()),
                 'info',
@@ -722,6 +724,10 @@ class Job extends DBEngine
                 $this->getDataValue('executor') ?? 'Native',
                 $this->getDataValue('schedule_type') ?? 'cron',
             );
+        } elseif ($task->isEvent() && !$task->canRetry()) {
+            $error = sprintf(_('gave up after %d attempts, last job #%d ended with exit code %d'), (int) $task->getDataValue('attempts'), (int) $this->getMyKey(), $statusCode);
+            $task->markDead($error);
+            $this->addStatusMessage(sprintf(_('Task #%d is dead: %s'), $taskId, $error), 'error');
         } else {
             $task->markFailed();
         }

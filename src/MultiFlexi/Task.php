@@ -43,12 +43,20 @@ class Task extends DBEngine
     /**
      * Bounds of the retry gap of an event Task, in seconds.
      *
-     * An event obligation has no successor window, so it is retried until it is
-     * fulfilled (or given up by an operator). The gap is kept short enough to
-     * resume soon after an outage and long enough not to hammer a broken service.
+     * An event obligation has no successor window, so it is retried much longer
+     * than a periodic one. The gap doubles with every failed attempt: short
+     * enough to resume soon after a hiccup, long enough not to hammer a broken
+     * service.
      */
     public const EVENT_RETRY_MIN_GAP = 60;
-    public const EVENT_RETRY_MAX_GAP = 900;
+    public const EVENT_RETRY_MAX_GAP = 3600;
+
+    /**
+     * Failed attempts after which an event Task is given up (dead). With the
+     * doubling gap this covers an outage of about one day; a permanent error
+     * must not be repeated forever.
+     */
+    public const EVENT_MAX_ATTEMPTS = 30;
 
     public function __construct($identifier = null, array $options = [])
     {
@@ -263,14 +271,23 @@ class Task extends DBEngine
         $next = $this->getNextRetryTime();
 
         if ($next === null) {
-            $this->updateToSQL(['state' => self::STATE_DEAD, 'last_error' => $error, 'next_attempt_at' => null], ['id' => $this->getMyKey()]);
-            $this->setDataValue('state', self::STATE_DEAD);
+            $this->markDead($error);
 
             return;
         }
 
         $this->updateToSQL(['state' => self::STATE_OPEN, 'last_error' => $error, 'next_attempt_at' => $next->format('Y-m-d H:i:s')], ['id' => $this->getMyKey()]);
         $this->setDataValue('state', self::STATE_OPEN);
+    }
+
+    /**
+     * Give the task up: no further attempt until an operator (task:retry) or a
+     * redelivery of the event re-opens it.
+     */
+    public function markDead(string $error): void
+    {
+        $this->updateToSQL(['state' => self::STATE_DEAD, 'last_error' => $error, 'next_attempt_at' => null], ['id' => $this->getMyKey()]);
+        $this->setDataValue('state', self::STATE_DEAD);
     }
 
     /**
@@ -446,15 +463,15 @@ class Task extends DBEngine
             return false;
         }
 
-        // An event has no successor window: no later run takes its work over,
-        // so the attempt budget of periodic Tasks does not apply. It is retried
-        // until it is fulfilled, or until an operator gives it up.
-        if ($this->isEvent()) {
-            return true;
-        }
-
         $rt = new RunTemplate((int) $this->getDataValue('runtemplate_id'));
         $maxAttempts = max(1, (int) ($rt->getDataValue('max_attempts') ?? 1));
+
+        // An event has no successor window: no later run takes its work over,
+        // so it gets a much bigger budget than a periodic Task - but not an
+        // endless one. A RunTemplate may raise it further.
+        if ($this->isEvent()) {
+            $maxAttempts = max(self::EVENT_MAX_ATTEMPTS, $maxAttempts);
+        }
 
         return (int) $this->getDataValue('attempts') < $maxAttempts;
     }
@@ -482,10 +499,11 @@ class Task extends DBEngine
             default => $minGap,
         };
 
-        // Event retries never stop at a budget, so keep them bounded in time:
-        // at least a minute apart, at most the cap, whatever the backoff says.
+        // Event retries are many, so space them out: the gap doubles from a
+        // minute up to the cap, whatever the RunTemplate backoff says.
         if ($this->isEvent()) {
-            $delay = min(self::EVENT_RETRY_MAX_GAP, max(self::EVENT_RETRY_MIN_GAP, $delay));
+            $doubling = self::EVENT_RETRY_MIN_GAP * (2 ** min(10, max(0, $attempts - 1)));
+            $delay = min(self::EVENT_RETRY_MAX_GAP, max($delay, $doubling));
         }
 
         $next = new \DateTime();
