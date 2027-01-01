@@ -205,6 +205,73 @@ class JobTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * Only an exit code declared with "retry": false is final.
+     *
+     * @covers \MultiFlexi\Job::isFinalExitCode
+     * @covers \MultiFlexi\Job::updateTaskState
+     */
+    public function testExitCodeDeclaredNotRetryableEndsTheTask(): void
+    {
+        $task = new \MultiFlexi\Task();
+        $pdo = $task->getPdo();
+        $rt = $pdo->query('SELECT id, app_id FROM runtemplate ORDER BY id LIMIT 1')->fetch(\PDO::FETCH_ASSOC);
+
+        if (!$rt) {
+            $this->markTestSkipped('No RunTemplate in the test database');
+        }
+
+        $appId = (int) $rt['app_id'];
+        $insert = $pdo->prepare('INSERT INTO app_exit_codes (app_id, exit_code, lang, description, retry) VALUES (?, ?, ?, ?, ?)');
+        $insert->execute([$appId, 97, 'en', 'final', 0]);
+        $insert->execute([$appId, 98, 'en', 'transient', 1]);
+        $taskIds = [];
+
+        try {
+            $job = new \MultiFlexi\Job();
+            $job->setData(['runtemplate_id' => $rt['id']], true);
+            $job->setMyKey(999999);
+
+            $isFinal = new \ReflectionMethod(\MultiFlexi\Job::class, 'isFinalExitCode');
+            $isFinal->setAccessible(true);
+            $this->assertTrue($isFinal->invoke($job, 97));
+            $this->assertFalse($isFinal->invoke($job, 98));
+            $this->assertFalse($isFinal->invoke($job, 99));
+
+            $update = new \ReflectionMethod(\MultiFlexi\Job::class, 'updateTaskState');
+            $update->setAccessible(true);
+
+            foreach ([
+                \MultiFlexi\Task::ORIGIN_EVENT => \MultiFlexi\Task::STATE_DEAD,
+                'schedule' => \MultiFlexi\Task::STATE_FAILED,
+            ] as $origin => $expected) {
+                $pending = new \MultiFlexi\Task();
+                $pending->setData([
+                    'runtemplate_id' => $rt['id'],
+                    'window_start' => (new \DateTime())->format('Y-m-d H:i:s'),
+                    'window_end' => null,
+                    'deadline' => null,
+                    'state' => \MultiFlexi\Task::STATE_RUNNING,
+                    'attempts' => 0,
+                    'origin' => $origin,
+                    'created_at' => (new \DateTime())->format('Y-m-d H:i:s'),
+                ], true);
+                $taskIds[] = $taskId = $pending->insertToSQL();
+
+                $job->setDataValue('task_id', $taskId);
+                $update->invoke($job, 97);
+
+                $this->assertSame($expected, (new \MultiFlexi\Task($taskId))->getDataValue('state'));
+            }
+        } finally {
+            foreach ($taskIds as $taskId) {
+                $task->deleteFromSQL(['id' => $taskId]);
+            }
+
+            $pdo->exec('DELETE FROM app_exit_codes WHERE app_id = '.$appId.' AND exit_code IN (97, 98)');
+        }
+    }
+
+    /**
      * @covers \MultiFlexi\Job::performJob
      */
     public function testperformJob(): void

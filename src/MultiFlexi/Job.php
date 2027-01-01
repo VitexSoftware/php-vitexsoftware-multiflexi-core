@@ -712,7 +712,9 @@ class Job extends DBEngine
 
         $task->incrementAttempts();
 
-        $nextRetry = $task->getNextRetryTime();
+        // The application may say that repeating this exit code is pointless.
+        $final = !$this->isBlockedNeverExecuted() && $this->isFinalExitCode($statusCode);
+        $nextRetry = $final ? null : $task->getNextRetryTime();
 
         if ($nextRetry !== null && $this->getRunTemplate()->isCompanyEnabled()) {
             $retryJob = new self();
@@ -724,13 +726,36 @@ class Job extends DBEngine
                 $this->getDataValue('executor') ?? 'Native',
                 $this->getDataValue('schedule_type') ?? 'cron',
             );
-        } elseif ($task->isEvent() && !$task->canRetry()) {
-            $error = sprintf(_('gave up after %d attempts, last job #%d ended with exit code %d'), (int) $task->getDataValue('attempts'), (int) $this->getMyKey(), $statusCode);
+        } elseif ($task->isEvent() && ($final || !$task->canRetry())) {
+            $error = $final
+                ? sprintf(_('job #%d ended with exit code %d which the application marks as not retryable'), (int) $this->getMyKey(), $statusCode)
+                : sprintf(_('gave up after %d attempts, last job #%d ended with exit code %d'), (int) $task->getDataValue('attempts'), (int) $this->getMyKey(), $statusCode);
             $task->markDead($error);
             $this->addStatusMessage(sprintf(_('Task #%d is dead: %s'), $taskId, $error), 'error');
         } else {
             $task->markFailed();
         }
+    }
+
+    /**
+     * Whether the application declares this exit code with "retry": false.
+     *
+     * Undeclared exit codes stay retryable.
+     */
+    private function isFinalExitCode(int $statusCode): bool
+    {
+        $appId = (int) $this->getRunTemplate()->getDataValue('app_id');
+
+        if ($appId === 0) {
+            return false;
+        }
+
+        // One row per language
+        $rows = $this->getFluentPDO()->from('app_exit_codes')
+            ->where(['app_id' => $appId, 'exit_code' => $statusCode])
+            ->fetchAll();
+
+        return !empty($rows) && empty(array_filter(array_column($rows, 'retry')));
     }
 
     /**

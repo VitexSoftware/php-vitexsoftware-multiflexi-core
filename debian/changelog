@@ -1,3 +1,10 @@
+php-vitexsoftware-multiflexi-core (2.14.3) unstable; urgency=medium
+
+  * Job: an exit code the application declares with "retry": false is not
+    retried any more. The Task ends as failed, an event Task as dead.
+
+ -- vitex <info@vitexsoftware.cz>  Fri, 01 Jan 2027 15:45:00 +0100
+
 php-vitexsoftware-multiflexi-core (2.14.2) unstable; urgency=medium
 
   * Task: an event obligation is no longer retried forever. After 30 failed
